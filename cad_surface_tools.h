@@ -3,6 +3,9 @@
 #include "fk_topology.h"
 #include "fk_match_surface.h"
 namespace ForgeCad {
+// In selezione del bordo sono ammessi solo spigoli del B-rep, anche
+// se nel punto del clic passano uno schizzo, un asse o una curva 3D.
+inline constexpr int kSurfaceEdgeRole = 1 << 14;
 // Mode0 estensione ai surfaceTool.targets (extentRef per i file precedenti),
 // mode1 rete ruledFirst/Second,
 // mode2 poli relativi di facce NURBS, mode6 Match Surface (faccia e bordo per lato). I riferimenti restano quelli standard.

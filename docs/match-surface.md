@@ -4,13 +4,17 @@
 
 ## Uso
 
-1. Apri **Superfici → Match Surface…**. Con **Bordo mobile** scegli lo spigolo della faccia da modificare. Puoi usare la vista o l'elenco, che indica corpo, faccia e spigolo.
-2. Scegli **Bordo fisso** sulla guida. Per un bordo condiviso tra due facce NURBS il pannello propone anche la seconda faccia. Verifica gli identificativi e usa **Scambia mobile e fisso** per scegliere quale lato adattare.
+1. Apri **Superfici → Match Surface…**. La scelta della superficie mobile è già attiva. Clicca all'interno della faccia NURBS da modificare, poi all'interno di quella che deve restare fissa. Il pannello mostra soltanto le scelte effettuate.
+2. Con un unico bordo comune l'anteprima parte subito. Con superfici separate scegli nella vista prima il bordo mobile e poi quello fisso. Quando due bordi si sovrappongono a schermo, la selezione si limita al corpo della superficie richiesta. Se due facce condividono più bordi, indica quello desiderato.
 3. Scegli **G0** per far coincidere i bordi, **G1** per allineare anche i piani tangenti, **G2** per raccordare anche le curvature. Se i parametri crescono in versi opposti, usa **Inverti corrispondenza degli estremi**.
 4. Imposta lo **spostamento massimo dei poli**. Il valore iniziale è 1 mm. Il limite si applica al singolo polo. Le variazioni dei pesi di una NURBS possono cambiare la forma anche a parità di posizioni dei poli.
 5. Controlla gli scarti in anteprima e apri [Analisi](analisi-superfici.md) per zebra, linee di curvatura e pettini. Conferma e usa **Giunzioni** sul risultato per un controllo indipendente dei bordi condivisi. Su due corpi distinti Match lascia i corpi separati. Per unirli usa **Cuci superfici**.
 
+**Scorciatoia per un giunto condiviso.** Premi **Scegli bordo** nella riga **Mobile** e clicca direttamente lo spigolo comune alle due facce NURBS. Verifica nella vista i lati selezionati. Usa **Scambia mobile e fisso** per invertirli. Per correggere una scelta premi il pulsante con il nome della superficie o del bordo e clicca di nuovo sul modello.
+
 La lavorazione conserva i due riferimenti, il livello, il verso e il limite. Per cambiare questi dati riapri la lavorazione nella storia. Se la guida è su un altro corpo, questo rimane disponibile. Se il giunto appartiene allo stesso corpo, il risultato sostituisce il corpo di partenza e mantiene il supporto della guida.
+
+Se una superficie è nascosta, rendila visibile prima della selezione. Il comando rispetta la visibilità del modello.
 
 ## Campo di applicazione
 
@@ -109,3 +113,11 @@ Per Hook e Bottle si sono alternate le build in ordine precedente, nuova, nuova,
 | Bottle | 53,955 s | 53,432 s | −0,97% |
 
 Le differenze complessive sono inferiori all'1% su due misure per build. Quattro lavorazioni di Hook superano il +20% relativo, tutte sotto 0,36 ms nella nuova build. Sono Piano 1 e Superficie planare 1, 2 e 3. Nessuna lavorazione di Bottle supera il +20% in questa prova.
+
+## Selezione nel viewport
+
+Il pannello di `forgeCad2026_dialogs_surface_tools.cpp` avvia la selezione della faccia mobile all'apertura. I pulsanti indicano la lavorazione e la faccia scelta. Al cambio di un lato si aggiorna anche il giunto. I nomi persistenti restano nella definizione della funzione. Per evidenziare le facce correnti di un Loft con nomi uguali la vista usa l'identità già selezionata. Il filtro dei bordi in `forgeCad2026_viewport_selection.cpp` esclude assi, schizzi e curve ausiliarie.
+
+Prove Linux Release con eventi del mouse inviati al viewport Qt fuori schermo, su copie fino a Loft 3. Su Hook, reso visibile il corpo nascosto, i clic su F6 e F0 selezionano E3. Su Bottle, F0 e F1 selezionano E1. Entrambi i risultati G2 superano il controllo del corpo e la riapertura senza cache. Il test in `tests/test_surface_tools_gui.h` copre anche il rifiuto della stessa faccia, il cambio di lato, la selezione di bordi sovrapposti nella vista su corpi distinti e la pulizia all'annullamento. Verificati separatamente la scelta diretta del bordo, lo scambio dei lati e la modifica della guida dal pannello riaperto.
+
+Dopo la modifica della selezione sono passati 26 test CTest mirati. Il confronto con `f559d48` sui 34 PRT ha confermato 1.325 lavorazioni nominali senza errori e 156 variazioni riuscite su 164. Nessuna variazione respinta o nuova differenza negli errori e nelle facce. I 506 avvisi di tempo oltre il 20% sono misure parallele sotto carico. Rapporti e schermate in `forgecad-release/verifica-selezione-match-31/`.

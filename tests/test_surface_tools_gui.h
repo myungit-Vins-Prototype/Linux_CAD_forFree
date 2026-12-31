@@ -66,6 +66,69 @@ static void surfaceTools() {
         fixed[0]=moving[0];
         require(!resolveMatchBoundary(shape,moving,fixed).edge.valid(),"coppia di facce perduta");
     }
+    const auto clickMatch = [](CadViewport &view,const QVector3D &point) {
+        const auto pos=view.projectWorldPoint(point).toPoint();
+        QMouseEvent press(QEvent::MouseButtonPress,pos,pos,Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
+        QMouseEvent release(QEvent::MouseButtonRelease,pos,pos,Qt::LeftButton,Qt::NoButton,Qt::NoModifier);
+        QApplication::sendEvent(&view,&press);
+        QApplication::sendEvent(&view,&release);
+    };
+    // Le due facce adiacenti determinano da sole il bordo. Un nuovo clic
+    // sul pulsante della superficie consente di correggere la scelta.
+    {
+        DocumentState state;
+        state.extrusions={imported(surface_fixture::strip(),"Fascia Match")};
+        CadViewport view;
+        view.loadDocument(state);
+        view.resize(1000,700);
+        view.setViewNormal(0);
+        view.fitAll();
+        QMainWindow host;
+        host.resize(1200,900);
+        ExtrusionObject definition;
+        definition.feature=BodyFeature::SurfaceTools;
+        definition.name="Match Surface";
+        definition.surfaceTool.mode=6;
+        definition.surfaceTool.maximum=1.;
+        std::exception_ptr failure;
+        QTimer::singleShot(0,&host,[&] {
+            auto *panel=host.findChild<QDialog *>("surfaceMatchDialog");
+            try {
+                require(panel && view.referencePicking(),"Match avvia la selezione nella vista");
+                auto *mobile=panel->findChild<QPushButton *>("matchMoving");
+                auto *fixed=panel->findChild<QPushButton *>("matchFixed");
+                auto *ok=panel->findChild<QDialogButtonBox *>("functionCommitButtons")->button(QDialogButtonBox::Ok);
+                require(mobile && fixed && mobile->isChecked() && !ok->isEnabled(),"attesa superficie mobile");
+                clickMatch(view,{5,5,0});
+                require(fixed->isChecked() && view.refMarks_.size()==1 &&
+                        view.referenceFaceColors(0).count(view.refMarks_.front().point.subshape),"prima faccia evidenziata");
+                clickMatch(view,{5,5,0});
+                require(fixed->isChecked() && !ok->isEnabled(),"la stessa faccia non può essere la guida");
+                clickMatch(view,{15,5,0});
+                require(!view.referencePicking() && ok->isEnabled() && view.refMarks_.size()==4 &&
+                        view.refMarks_[1].point.subshape==view.refMarks_[3].point.subshape,
+                        "due facce individuano il bordo comune");
+                require(view.referenceFaceColors(0).size()==2,"entrambe le facce sono evidenziate");
+                const int first=view.refMarks_[1].point.subshape;
+                mobile->click();
+                require(view.referencePicking() && !ok->isEnabled(),"sostituzione della superficie mobile");
+                clickMatch(view,{25,5,0});
+                require(ok->isEnabled() && view.refMarks_[1].point.subshape!=first &&
+                        view.refMarks_[1].point.subshape==view.refMarks_[3].point.subshape,
+                        "sostituzione del bordo comune nella vista");
+                fixed->click();
+                require(view.referencePicking(),"modifica della guida prima di annullare");
+                panel->reject();
+            } catch (...) {
+                failure=std::current_exception();
+                if (panel) panel->reject();
+            }
+        });
+        const bool ok=surfaceToolDialog(&host,&view,definition.name,-1,definition,[](const ExtrusionObject &){return QString();});
+        if (failure) std::rethrow_exception(failure);
+        require(!ok && !view.referencePicking() && view.refMarks_.isEmpty() && view.pickBodies_.isEmpty() &&
+                !view.refPickFinished_,"annullamento Match ripulisce la vista");
+    }
     // Due pezze distinte. La quota a monte della guida deve spostare il bordo
     // mobile anche dopo il passaggio attraverso il formato nativo senza cache.
     {
@@ -77,6 +140,9 @@ static void surfaceTools() {
         state.extrusions = {imported(initialPatch,"Mobile Match"),guide(.15)};
         CadViewport model;
         model.loadDocument(state);
+        model.resize(1000,700);
+        model.setViewNormal(0);
+        model.fitAll();
         QMainWindow host;
         host.resize(1200,900);
         ExtrusionObject definition;
@@ -89,18 +155,22 @@ static void surfaceTools() {
             auto *panel=host.findChild<QDialog *>("surfaceMatchDialog");
             try {
                 require(panel && panel->findChild<QCheckBox *>("previewZebra"),"scheda Analisi Match Surface");
-                auto *mobile=panel->findChild<QComboBox *>("matchMoving");
-                auto *fixed=panel->findChild<QComboBox *>("matchFixed");
+                auto *mobile=panel->findChild<QPushButton *>("matchMoving");
+                auto *fixed=panel->findChild<QPushButton *>("matchFixed");
+                auto *movingEdge=panel->findChild<QPushButton *>("matchMovingEdge");
+                auto *fixedEdge=panel->findChild<QPushButton *>("matchFixedEdge");
                 auto *order=panel->findChild<QComboBox *>("matchOrder");
-                require(mobile && fixed && order && order->count()==3 && mobile->count()==8,"lati e livelli Match");
-                for (int k : {0,1}) {
-                    const auto &shape=*model.extrusions()[k].forgeBody;
-                    const auto edge=surface_fixture::edgeNear(shape,{10,5,k?.15:0.});
-                    auto *combo=k ? fixed : mobile;
-                    const QString label=QStringLiteral(" / E%1").arg(edge.index);
-                    for (int i=4*k; i<4*k+4; ++i)
-                        if (combo->itemText(i).endsWith(label)) combo->setCurrentIndex(i);
-                }
+                require(mobile && fixed && movingEdge && fixedEdge && order && order->count()==3 &&
+                        !panel->findChild<QComboBox *>("matchMoving") && !panel->findChild<QComboBox *>("matchFixed"),
+                        "Match senza elenchi di superfici");
+                clickMatch(model,{5,5,0});
+                clickMatch(model,{15,5,.15f});
+                require(movingEdge->isChecked() && model.pickBodies_==QVector<int>{0} &&
+                        mobile->text()!=fixed->text(),"F0 di corpi distinti riconoscibili e bordo limitato alla sorgente");
+                clickMatch(model,{10,5,0});
+                require(fixedEdge->isChecked() && model.pickBodies_==QVector<int>{1},"bordo limitato alla guida");
+                clickMatch(model,{10,5,.15f});
+                require(!model.referencePicking() && model.refMarks_.size()==4,"due bordi sovrapposti nella vista");
                 order->setCurrentIndex(2);
                 auto *buttons=panel->findChild<QDialogButtonBox *>("functionCommitButtons");
                 require(buttons && buttons->button(QDialogButtonBox::Ok)->isEnabled(),"conferma Match Surface");

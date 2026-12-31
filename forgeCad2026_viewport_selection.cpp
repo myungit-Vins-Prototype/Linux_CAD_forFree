@@ -1,4 +1,5 @@
 #include "cad_assembly.h"
+#include "cad_surface_tools.h"
 #include "cad_thread.h"
 #include "cad_closed_chain.h"
 #include "cad_loft_correspondence.h"
@@ -1666,6 +1667,7 @@ bool CadViewport::pickReference(const QPoint &position, GeometryRef &ref, FaceHi
         if (found) return true;
     }
     if (roles & (ForgeCad::DatumRoleLine | ForgeCad::DatumRoleCurve)) {
+        const bool onlyShapeEdges = assemblyPick || (roles & ForgeCad::kSurfaceEdgeRole);
         double best = 8.0;
         bool found = false;
         const auto considerBridgeCurve = [&](const GeometryRef &candidate) {
@@ -1719,7 +1721,7 @@ bool CadViewport::pickReference(const QPoint &position, GeometryRef &ref, FaceHi
                     const QVector<QVector3D> &polyline = body.display.edges.at(edge);
                     const ForgeCad::Kernel::EdgeId edgeId(body.display.edgeIds.value(edge, -1));
                     const bool exact = body.forgeBody && body.forgeBody->contains(edgeId) && polyline.size() >= 2;
-                    if (assemblyPick) {
+                    if (onlyShapeEdges) {
                         if (!exact) continue;
                         bool close=false;
                         for (int k=1;k<polyline.size() && !close;++k)
@@ -1743,7 +1745,7 @@ bool CadViewport::pickReference(const QPoint &position, GeometryRef &ref, FaceHi
                     }
                     considerPolyline(polyline, candidate, !exact);
                 }
-            } else if (!assemblyPick && b < owner && isBodyDrawn(b) && ForgeCad::isCurveBody(body) && body.curve) {
+            } else if (!onlyShapeEdges && b < owner && isBodyDrawn(b) && ForgeCad::isCurveBody(body) && body.curve) {
                 r.kind = 9;
                 r.featureId = body.featureId;
                 // Il punto sulla polilinea dice quale curva (ProjectedCurve ne ha piu' di una).
@@ -1776,7 +1778,7 @@ bool CadViewport::pickReference(const QPoint &position, GeometryRef &ref, FaceHi
             }
         }
         for (int s = 0; s < sketches_.size(); ++s) {
-            if (assemblyPick || (roles & ForgeCad::kLoftWholeSketchRole) || !referenceSketchEligible(s)) continue;
+            if (onlyShapeEdges || (roles & ForgeCad::kLoftWholeSketchRole) || !referenceSketchEligible(s)) continue;
             const SketchObject &sketch = sketches_.at(s);
             GeometryRef r;
             r.kind = 7;
@@ -1801,7 +1803,7 @@ bool CadViewport::pickReference(const QPoint &position, GeometryRef &ref, FaceHi
                 considerPolyline(polyline, r, false);
             }
         }
-        if (!assemblyPick && axesVisible_ && !spatialBridgePicking_)
+        if (!onlyShapeEdges && axesVisible_ && !spatialBridgePicking_)
             for (int axis = 0; axis < 3; ++axis) {
                 QVector3D tip;
                 tip[axis] = float(axisDisplayLength());

@@ -45,24 +45,14 @@ static bool matchSurfaceDialog(QMainWindow *window, CadViewport *viewport, const
     const int owner = replaced<0 ? objects.size() : replaced;
     const auto bodies = operandBodies(viewport,replaced,{definition.firstBody,params.targets.value(0).index},
                                      [](const ExtrusionObject &d){return bool(d.forgeBody);});
-    struct Choice { int index; FaceId face; EdgeId edge; };
-    QVector<Choice> choices;
-    QStringList names;
-    for (int i : bodies) {
-        const auto &shape = *objects[i].forgeBody;
-        const QString label = resultBodyLabel(viewport,i);
-        for (auto e : shape.edges()) {
-            const auto &edge = shape.edge(e);
-            if (!edge.curve) continue;
-            for (auto fin : {edge.forward,edge.backward}) {
-                if (!shape.contains(fin)) continue;
-                const auto f = shape.finFace(fin);
-                if (shape.face(f).surface->type()!=SurfaceType::BSpline) continue;
-                choices.append({i,f,e});
-                names.append(QStringLiteral("%1 · F%2 / E%3").arg(label).arg(f.index).arg(e.index));
-            }
-        }
-    }
+    struct Side {
+        int index = -1;
+        FaceId face;
+        EdgeId edge;
+        QPushButton *pickFace = nullptr;
+        QPushButton *pickEdge = nullptr;
+    };
+    Side sides[2];
     FunctionDialogPanel dialog(window);
     dialog.setObjectName("surfaceMatchDialog");
     dialog.setSizeIdentity("match-surface");
@@ -72,34 +62,33 @@ static bool matchSurfaceDialog(QMainWindow *window, CadViewport *viewport, const
     setDisplayLengthUnit(viewport->lengthUnit(),&dialog);
     auto *form = dialog.createScrollableForm();
     addPreviewInspection(viewport,dialog,form);
-    auto *help = new QLabel(QStringLiteral("Scegli un bordo naturale completo per ciascuna faccia NURBS. "
-        "La prima faccia si adatta alla seconda, che resta fissa."),&dialog);
+    auto *help = new QLabel(QStringLiteral("Seleziona nella vista la superficie mobile e poi quella fissa. "
+        "Se hanno un solo bordo comune, Match lo riconosce automaticamente."),&dialog);
     help->setWordWrap(true);
     form->addRow(help);
-    QComboBox *sides[2];
-    QPushButton *pick[2];
-    const auto find = [&](int index, FaceId face, EdgeId edge) {
-        for (int k=0; k<choices.size(); ++k)
-            if (choices[k].index==index && choices[k].face==face && choices[k].edge==edge) return k;
-        return -1;
-    };
     for (int k : {0,1}) {
-        auto *box = sides[k] = new QComboBox(&dialog);
-        box->setObjectName(k ? "matchFixed" : "matchMoving");
-        box->setPlaceholderText(k ? QStringLiteral("Faccia fissa e bordo") : QStringLiteral("Faccia mobile e bordo"));
-        box->addItems(names);
+        auto &side = sides[k];
         const auto &refs = k ? params.targets : params.sources;
-        int row = -1;
         if (refs.size()==2 && bodies.contains(refs[0].index) && refs[1].index==refs[0].index) {
-            const int index = refs[0].index;
-            const auto &shape = *objects[index].forgeBody;
-            const auto saved=resolveMatchBoundary(shape,refs,k ? params.sources : params.targets);
-            row = find(index,saved.face,saved.edge);
+            const auto &shape = *objects[refs[0].index].forgeBody;
+            const auto saved = resolveMatchBoundary(shape,refs,k ? params.sources : params.targets);
+            if (saved.face.valid() && saved.edge.valid()) {
+                side.index=refs[0].index;
+                side.face=saved.face;
+                side.edge=saved.edge;
+            }
         }
-        box->setCurrentIndex(row);
-        pick[k] = new QPushButton(k ? QStringLiteral("Bordo fisso") : QStringLiteral("Bordo mobile"),&dialog);
-        configurePickStep(pick[k]);
-        form->addRow(pick[k],box);
+        auto *row = new QHBoxLayout;
+        row->setSpacing(6);
+        side.pickFace = new QPushButton(&dialog);
+        side.pickEdge = new QPushButton(&dialog);
+        side.pickFace->setObjectName(k ? "matchFixed" : "matchMoving");
+        side.pickEdge->setObjectName(k ? "matchFixedEdge" : "matchMovingEdge");
+        configurePickStep(side.pickFace,k ? QStringLiteral("Superficie fissa") : QStringLiteral("Superficie mobile"));
+        configurePickStep(side.pickEdge,k ? QStringLiteral("Bordo fisso") : QStringLiteral("Bordo mobile"));
+        row->addWidget(side.pickFace,2);
+        row->addWidget(side.pickEdge,1);
+        form->addRow(k ? QStringLiteral("Fissa") : QStringLiteral("Mobile"), row);
     }
     auto *swap = new QPushButton(QStringLiteral("Scambia mobile e fisso"),&dialog);
     form->addRow(swap);
@@ -127,42 +116,78 @@ static bool matchSurfaceDialog(QMainWindow *window, CadViewport *viewport, const
     dialog.layout()->addWidget(buttons);
     PreviewScope preview(viewport,dialog,form,replaced);
     int picking = -1;
+    bool pickingEdge = false;
     auto *ok = buttons->button(QDialogButtonBox::Ok);
     const auto stop = [&] {
         picking = -1;
         viewport->cancelReferencePick();
         viewport->setPickBodies({});
     };
-    const auto references = [&](Choice c) {
-        const auto &stage = objects[c.index];
+    const auto references = [&](const Side &side) {
+        QVector<GeometryRef> refs;
+        if (!side.face.valid()) return refs;
+        const auto &stage = objects[side.index];
         const auto &shape = *stage.forgeBody;
-        const auto &edge = shape.edge(c.edge);
-        const auto point = edge.curve->point(edge.range.lo+.5*edge.range.length());
-        GeometryRef f,e;
-        f.kind=5; e.kind=4;
-        f.index=e.index=c.index;
-        f.featureId=e.featureId=stage.featureId;
-        const auto fin=shape.contains(edge.forward) && shape.finFace(edge.forward)==c.face ? edge.forward : edge.backward;
-        f.point=faceReference(shape,c.face,shape.vertex(shape.fin(fin).vertex).point);
-        e.point=edgeReference(shape,c.edge,point);
+        GeometryRef f;
+        f.kind=5;
+        f.index=side.index;
+        f.featureId=stage.featureId;
+        if (!side.edge.valid()) {
+            // Solo evidenziazione della faccia durante la scelta del bordo.
+            f.point=faceReference(shape,side.face,{});
+            refs.append(f);
+            return refs;
+        }
+        const auto &edge = shape.edge(side.edge);
+        const auto fin=shape.contains(edge.forward) && shape.finFace(edge.forward)==side.face ? edge.forward : edge.backward;
+        f.point=faceReference(shape,side.face,shape.vertex(shape.fin(fin).vertex).point);
+        GeometryRef e;
+        e.kind=4;
+        e.index=side.index;
+        e.featureId=stage.featureId;
+        e.point=edgeReference(shape,side.edge,edge.curve->point(edge.range.lo+.5*edge.range.length()));
         return QVector<GeometryRef>{f,e};
     };
     const auto refresh = [&] {
-        const int i=sides[0]->currentIndex(), j=sides[1]->currentIndex();
-        const bool complete=i>=0 && j>=0 && (choices[i].index!=choices[j].index || choices[i].face!=choices[j].face);
+        for (int k : {0,1}) {
+            const auto &side=sides[k];
+            side.pickFace->setChecked(picking==k && !pickingEdge);
+            side.pickEdge->setChecked(picking==k && pickingEdge);
+            QString label=QStringLiteral("Scegli superficie");
+            if (side.face.valid()) {
+                const auto name=side.pickFace->fontMetrics().elidedText(objects[side.index].name,Qt::ElideMiddle,100);
+                label=QStringLiteral("%1 · F%2").arg(name.isEmpty() ? QStringLiteral("Superficie") : name).arg(side.face.index);
+            }
+            side.pickFace->setText(label);
+            side.pickEdge->setText(side.edge.valid() ? QStringLiteral("Bordo E%1").arg(side.edge.index)
+                                                     : QStringLiteral("Scegli bordo"));
+            side.pickFace->setToolTip(side.face.valid() ? resultBodyLabel(viewport,side.index)
+                                                        : QStringLiteral("Seleziona una faccia NURBS nella vista"));
+            side.pickEdge->setToolTip(QStringLiteral("Scegli un bordo naturale completo nella vista"));
+        }
+        const bool complete=sides[0].edge.valid() && sides[1].edge.valid();
         swap->setEnabled(complete);
         ok->setEnabled(complete && picking<0);
-        params.sources=i>=0 ? references(choices[i]) : QVector<GeometryRef>{};
-        params.targets=j>=0 ? references(choices[j]) : QVector<GeometryRef>{};
-        viewport->setReferenceMarks(params.sources+params.targets);
+        const auto moving=references(sides[0]), fixed=references(sides[1]);
+        auto marks=moving+fixed;
+        // I segni sono sul corpo corrente. Sui Loft il punto al vertice
+        // appartiene a più facce omonime, quindi per il colore vale la
+        // faccia cliccata. I riferimenti persistenti conservano i nomi.
+        for (auto &ref : marks) if (ref.kind==5) ref.point.name.clear();
+        viewport->setReferenceMarks(marks);
         if (!complete || picking>=0) {
             viewport->clearPreview();
-            info->setText(choices.isEmpty() ? QStringLiteral("Nessuna faccia NURBS disponibile.") :
-                picking>=0 ? QStringLiteral("Scegli il bordo nella vista.") :
-                QStringLiteral("Seleziona due facce diverse e i rispettivi bordi."));
+            if (bodies.isEmpty()) info->setText(QStringLiteral("Nessuna superficie disponibile."));
+            else if (picking<0) info->setText(QStringLiteral("Riprendi la selezione con i pulsanti Superficie o Bordo."));
+            else if (pickingEdge) info->setText(picking ? QStringLiteral("Scegli il bordo della superficie fissa nella vista.")
+                                                        : QStringLiteral("Scegli il bordo della superficie mobile nella vista."));
+            else info->setText(picking ? QStringLiteral("Scegli la superficie fissa nella vista.")
+                                       : QStringLiteral("Scegli la superficie mobile nella vista."));
             return;
         }
-        definition.firstBody=choices[i].index;
+        params.sources=moving;
+        params.targets=fixed;
+        definition.firstBody=sides[0].index;
         params.matchOrder=level->currentIndex();
         params.matchReverse=reverse->isChecked();
         params.maximum=limit->value();
@@ -170,63 +195,118 @@ static bool matchSurfaceDialog(QMainWindow *window, CadViewport *viewport, const
         preview.request(definition);
     };
     preview.finished = [&] {
-        if (picking<0 && viewport->previewGeometry()) info->setText(viewport->previewNotice());
+        if (picking>=0) return;
+        if (viewport->previewGeometry()) info->setText(viewport->previewNotice());
         else if (!viewport->previewError().isEmpty()) info->setText(viewport->previewError());
     };
-    for (int k : {0,1}) {
-        QObject::connect(sides[k],&QComboBox::currentIndexChanged,&dialog,[&,k](int i) {
-            stop();
-            if (k==0 && i>=0 && sides[1]->currentIndex()<0) {
-                for (int j=0; j<choices.size(); ++j)
-                    if (choices[j].index==choices[i].index && choices[j].edge==choices[i].edge &&
-                        choices[j].face!=choices[i].face) {
-                        QSignalBlocker block(sides[1]);
-                        sides[1]->setCurrentIndex(j);
-                        break;
-                    }
+    const auto begin = [&](int k, bool edge) {
+        stop();
+        if (bodies.isEmpty()) { refresh(); return; }
+        picking=k;
+        pickingEdge=edge;
+        const auto &side=sides[k];
+        viewport->setPickBodies(edge && side.face.valid() ? QVector<int>{side.index} : bodies);
+        const auto error=viewport->beginReferencePick(edge ? DatumRoleCurve|kSurfaceEdgeRole : DatumRoleFace,owner);
+        if (!error.isEmpty()) stop();
+        refresh();
+        if (!error.isEmpty()) info->setText(error);
+    };
+    // I due clic sulle facce individuano il giunto solo se è univoco.
+    // Con più bordi comuni serve un clic esplicito sul tratto desiderato.
+    const auto advance = [&] {
+        for (int k : {0,1}) if (!sides[k].face.valid()) { begin(k,false); return; }
+        auto &a=sides[0];
+        auto &b=sides[1];
+        if (a.index==b.index && (!a.edge.valid() || !b.edge.valid())) {
+            const auto &shape=*objects[a.index].forgeBody;
+            EdgeId shared;
+            int count=0;
+            for (auto loop : shape.face(a.face).loops) for (auto fin : shape.loopFins(loop)) {
+                const auto id=shape.fin(fin).edge;
+                if ((a.edge.valid() && a.edge!=id) || (b.edge.valid() && b.edge!=id)) continue;
+                const auto &edge=shape.edge(id);
+                const auto other=fin==edge.forward ? edge.backward : edge.forward;
+                if (edge.curve && shape.contains(other) && shape.finFace(other)==b.face) {
+                    shared=id;
+                    ++count;
+                }
             }
-            refresh();
-        });
-        QObject::connect(pick[k],&QPushButton::clicked,&dialog,[&,k] {
-            stop();
-            picking=k;
-            refresh();
-            viewport->setPickBodies(bodies);
-            const auto error=viewport->beginReferencePick(DatumRoleCurve|DatumRoleLine,owner);
-            if (!error.isEmpty()) {stop(); refresh(); info->setText(error);}
+            if (count==1) a.edge=b.edge=shared;
+        }
+        for (int k : {0,1}) if (!sides[k].edge.valid()) { begin(k,true); return; }
+        refresh();
+    };
+    for (int k : {0,1}) for (bool edge : {false,true}) {
+        auto *button=edge ? sides[k].pickEdge : sides[k].pickFace;
+        QObject::connect(button,&QPushButton::clicked,&dialog,[&,k,edge](bool active) {
+            if (active) begin(k,edge);
+            else { stop(); refresh(); }
         });
     }
     viewport->setReferencePickCallback([&](bool accepted,GeometryRef ref) {
         const int k=picking;
+        const bool edgePick=pickingEdge;
         stop();
         if (!accepted || k<0) {refresh();return;}
-        const int index=ref.kind==4 ? resultBodyForPick(viewport,bodies,ref.index) : -1;
-        const auto edge=index<0 ? EdgeId{} : resolveEdgeReference(*objects[index].forgeBody,ref.point,0.);
-        const int other=sides[1-k]->currentIndex();
-        for (int i=0; i<choices.size(); ++i) {
-            const auto &c=choices[i];
-            if (c.index!=index || c.edge!=edge) continue;
-            if (other>=0 && choices[other].index==index && choices[other].face==c.face) continue;
-            if (sides[k]->currentIndex()==i) refresh();
-            else sides[k]->setCurrentIndex(i);
-            return;
+        const auto retry=[&](const QString &message) {
+            begin(k,edgePick);
+            info->setText(message);
+        };
+        if (!bodies.contains(ref.index) || (ref.featureId && objects[ref.index].featureId!=ref.featureId))
+            return retry(QStringLiteral("Scegli una superficie disponibile nella vista."));
+        const auto &shape=*objects[ref.index].forgeBody;
+        auto &side=sides[k];
+        auto &other=sides[1-k];
+        const auto validFace=[&](FaceId face) {
+            return shape.contains(face) && shape.face(face).surface->type()==SurfaceType::BSpline &&
+                   (ref.index!=other.index || face!=other.face);
+        };
+        if (!edgePick) {
+            const FaceId face(ref.point.subshape);
+            if (ref.kind!=5 || !validFace(face))
+                return retry(QStringLiteral("Scegli una faccia NURBS diversa dall'altra superficie."));
+            if (side.index==other.index && side.edge==other.edge) other.edge={};
+            side.index=ref.index;
+            side.face=face;
+            side.edge={};
+        } else {
+            const EdgeId id(ref.point.subshape);
+            if (ref.kind!=4 || !shape.contains(id) || !shape.edge(id).curve)
+                return retry(QStringLiteral("Scegli uno spigolo della superficie."));
+            const auto &edge=shape.edge(id);
+            QVector<FaceId> adjacent;
+            for (auto fin : {edge.forward,edge.backward}) {
+                if (!shape.contains(fin)) continue;
+                const auto face=shape.finFace(fin);
+                if (validFace(face) && (!side.face.valid() || (ref.index==side.index && side.face==face)))
+                    adjacent.append(face);
+            }
+            if (adjacent.isEmpty()) return retry(QStringLiteral("Scegli un bordo della superficie selezionata."));
+            if (adjacent.size()==2) {
+                if (other.face.valid() || adjacent[0]==adjacent[1])
+                    return retry(QStringLiteral("Seleziona prima la superficie alla quale appartiene il bordo."));
+                other.index=ref.index;
+                other.face=adjacent[1];
+                other.edge=id;
+            }
+            if (side.index==other.index && side.edge==other.edge) other.edge={};
+            side.index=ref.index;
+            side.face=adjacent[0];
+            side.edge=id;
         }
-        refresh();
-        info->setText(QStringLiteral("Scegli il bordo di una faccia NURBS diversa."));
+        advance();
     });
     QObject::connect(swap,&QPushButton::clicked,&dialog,[&] {
         stop();
-        QSignalBlocker a(sides[0]),b(sides[1]);
-        const int i=sides[0]->currentIndex();
-        sides[0]->setCurrentIndex(sides[1]->currentIndex());
-        sides[1]->setCurrentIndex(i);
+        std::swap(sides[0].index,sides[1].index);
+        std::swap(sides[0].face,sides[1].face);
+        std::swap(sides[0].edge,sides[1].edge);
         refresh();
     });
     QObject::connect(level,&QComboBox::currentIndexChanged,&dialog,refresh);
     QObject::connect(reverse,&QCheckBox::toggled,&dialog,refresh);
     QObject::connect(limit,&QDoubleSpinBox::valueChanged,&dialog,refresh);
-    refresh();
-    const bool accepted=runFunctionPanel(window,viewport,dialog,form,buttons,[&] {return apply(definition);});
+    const bool accepted=runFunctionPanel(window,viewport,dialog,form,buttons,[&] {return apply(definition);},advance);
     viewport->setReferencePickCallback({});
     stop();
     viewport->setReferenceMarks({});
