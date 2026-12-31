@@ -371,7 +371,7 @@ QString FeaturePreviewBuilder::previewKey(const ExtrusionObject &d, int index) {
     if(d.feature==BodyFeature::SurfaceTools){
         parts << QStringLiteral("ST") << QString::number(d.surfaceTool.mode) << n(d.surfaceTool.maximum) << n(d.surfaceTool.tolerance) << QString::fromLatin1(d.surfaceTool.basis.toHex());
         const auto &mapping=d.surfaceTool;
-        if (mapping.regularize) parts << QStringLiteral("FAIR");
+        if (mapping.regularize) parts << (mapping.sectionFairing ? QStringLiteral("FAIR_SECTION") : QStringLiteral("FAIR"));
         if (mapping.mode == 6) parts << QStringLiteral("MATCH") << QString::number(mapping.matchOrder)
                                      << QString::number(mapping.matchReverse);
         parts << QStringLiteral("STC") << QString::number(mapping.poleContinuity);

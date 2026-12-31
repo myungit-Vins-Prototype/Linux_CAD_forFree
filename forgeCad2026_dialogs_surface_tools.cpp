@@ -106,7 +106,14 @@ static bool matchSurfaceDialog(QMainWindow *window, CadViewport *viewport, const
     fair->setObjectName("matchRegularize");
     fair->setToolTip(QStringLiteral("Dopo il Match attenua le ondulazioni interne mantenendo il giunto e i contorni ottenuti."));
     fair->setChecked(params.regularize);
+    auto *sections = new QCheckBox(QStringLiteral("Guida con la curvatura delle sezioni"),&dialog);
+    sections->setObjectName("matchSectionFairing");
+    sections->setToolTip(QStringLiteral("Riduce la variazione di curvatura nelle sezioni normali della NURBS. Mantiene fermi contorni, giunti e poli manuali."));
+    sections->setChecked(!params.regularize || params.sectionFairing);
+    sections->setEnabled(fair->isChecked());
+    QObject::connect(fair,&QCheckBox::toggled,sections,&QWidget::setEnabled);
     form->addRow(fair);
+    form->addRow(sections);
     auto *limit = new ExpressionSpinBox(&dialog);
     limit->setObjectName("matchLimit");
     limit->setDecimals(6);
@@ -196,6 +203,7 @@ static bool matchSurfaceDialog(QMainWindow *window, CadViewport *viewport, const
         definition.firstBody=sides[0].index;
         params.matchOrder=level->currentIndex();
         params.regularize=fair->isChecked();
+        params.sectionFairing=fair->isChecked() && sections->isChecked();
         params.matchReverse=reverse->isChecked();
         params.maximum=limit->value();
         info->setText(QStringLiteral("Verifica del giunto in corso…"));
@@ -312,6 +320,7 @@ static bool matchSurfaceDialog(QMainWindow *window, CadViewport *viewport, const
     });
     QObject::connect(level,&QComboBox::currentIndexChanged,&dialog,refresh);
     QObject::connect(fair,&QCheckBox::toggled,&dialog,refresh);
+    QObject::connect(sections,&QCheckBox::toggled,&dialog,refresh);
     QObject::connect(reverse,&QCheckBox::toggled,&dialog,refresh);
     QObject::connect(limit,&QDoubleSpinBox::valueChanged,&dialog,refresh);
     const bool accepted=runFunctionPanel(window,viewport,dialog,form,buttons,[&] {return apply(definition);},advance);
@@ -440,6 +449,12 @@ bool surfaceToolDialog(QMainWindow *window, CadViewport *viewport, const QString
     fair->setObjectName("surfacePolesRegularize");
     fair->setToolTip(QStringLiteral("Preserva bordi, rifili, giunti e poli modificati a mano. Il limite vale per la sola regolarizzazione."));
     fair->setChecked(definition.surfaceTool.regularize);
+    auto *sections = new QCheckBox(QStringLiteral("Guida con la curvatura delle sezioni"),poleControls);
+    sections->setObjectName("surfacePolesSectionFairing");
+    sections->setToolTip(QStringLiteral("Riduce la variazione di curvatura nelle sezioni normali della NURBS. Mantiene fermi contorni, giunti e poli manuali."));
+    sections->setChecked(!definition.surfaceTool.regularize || definition.surfaceTool.sectionFairing);
+    sections->setEnabled(fair->isChecked());
+    QObject::connect(fair,&QCheckBox::toggled,sections,&QWidget::setEnabled);
     auto *fairLimit = new ExpressionSpinBox(poleControls);
     fairLimit->setObjectName("surfacePolesFairLimit");
     fairLimit->setDecimals(6);
@@ -769,6 +784,7 @@ bool surfaceToolDialog(QMainWindow *window, CadViewport *viewport, const QString
         form->addRow(soft);form->addRow(influence);
         form->addRow(ForgeCad::Gui::wrappedNote(QStringLiteral("Il trascinamento morbido muove i poli vicini della stessa griglia con influenza decrescente. I raggi regolano l'ampiezza in U/V; i vicini sono verdi. Il valore in tabella guida il polo scelto; i vincoli di continuità possono muovere altri poli."),&dialog));
         form->addRow(fair);
+        form->addRow(sections);
         form->addRow(QStringLiteral("Spostamento automatico massimo"),fairLimit);
         form->addRow(keepConnected);form->addRow(keepTangent);form->addRow(keepCurvature);
         form->addRow(ForgeCad::Gui::wrappedNote(QStringLiteral("Le facce adiacenti vengono incluse. I poli collegati seguono anche se non selezionati (verdi). G1/G2 mantengono anche i passaggi interni e la cucitura della stessa faccia. G2 conserva i raccordi già lisci; gli spigoli restano netti. Sulle griglie rade possono muoversi molti poli. I giunti con griglie non compatibili sono protetti."),&dialog));
@@ -1013,6 +1029,7 @@ bool surfaceToolDialog(QMainWindow *window, CadViewport *viewport, const QString
                     .arg(refitDeviation,0,'g',6).arg(definition.surfaceTool.refitTolerance,0,'g',6));return;
             }
             definition.surfaceTool.regularize=fair->isChecked();
+            definition.surfaceTool.sectionFairing=fair->isChecked() && sections->isChecked();
             if (fair->isChecked()) definition.surfaceTool.maximum=fairLimit->value();
             if (!fair->isChecked() && definition.surfaceTool.edits.isEmpty() && definition.surfaceTool.refitU == 0 &&
                 std::none_of(definition.surfaceTool.poleFaces.cbegin(),definition.surfaceTool.poleFaces.cend(),[](const SurfacePoleFace &f){return !f.edits.isEmpty();})) {
@@ -1235,6 +1252,7 @@ bool surfaceToolDialog(QMainWindow *window, CadViewport *viewport, const QString
     });
     QObject::connect(fair,&QCheckBox::toggled,fairLimit,&QWidget::setEnabled);
     QObject::connect(fair,&QCheckBox::toggled,&dialog,schedule);
+    QObject::connect(sections,&QCheckBox::toggled,&dialog,schedule);
     QObject::connect(fairLimit,&QDoubleSpinBox::valueChanged,&dialog,schedule);
     QObject::connect(maximum, &QDoubleSpinBox::valueChanged, &dialog, schedule);
     QObject::connect(tolerance, &QDoubleSpinBox::valueChanged, &dialog, schedule);

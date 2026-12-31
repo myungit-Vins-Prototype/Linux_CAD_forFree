@@ -18,6 +18,7 @@ struct MatchOptions {
     double maxPoleShift = 1.; // mm, limite sullo spostamento dei poli
     double tolerance = scaledAccuracy(1e-6);
     bool regularize = false;
+    bool sectionFairing = false;
 };
 
 struct MatchReport {

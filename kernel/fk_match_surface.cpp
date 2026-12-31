@@ -440,7 +440,7 @@ Body matchSurface(const Body &source, MatchBoundary moving, const Body &guide, M
         const Side start{left?*left:a.s,a.axis,a.high},target{right?*right:b.s,b.axis,b.high};
         support = matched(start,target,o,r);
         if (o.regularize) {
-            support=regularizeSurface(source,moving.face,support,{},o.maxPoleShift,r.fair,a.axis,a.high);
+            support=regularizeSurface(source,moving.face,support,{},o.maxPoleShift,r.fair,a.axis,a.high,o.sectionFairing);
             r.maxPoleShift=std::max(r.maxPoleShift,r.fair.shift);
         }
         verify(start,{*support,a.axis,a.high},b,o,r);

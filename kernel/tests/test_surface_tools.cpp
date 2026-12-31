@@ -464,3 +464,59 @@ FK_TEST(MatchFairingPreservesJetsAndEdits) {
         FK_CHECK(distance(result.replacement->pole(i,j),initial.pole(i,j))==0);
     FK_CHECK_THROWS(regularizeSurfacePoles(noisy,edit,1.e-6,-1.,report));
 }
+
+FK_TEST(SectionFairingMatchKeepsThirdOrder) {
+    // Gobba interna vicino a un bordo G3. Verifica sia U sia V e
+    // confronta anche le derivate del lato opposto e del nodo centrale.
+    for (bool alongV:{false,true}) {
+        auto body=surface_fixture::patch();
+        auto face=body.faces().front();
+        body.face(face).surface=grid(10,std::vector<double>(7,.5));
+        auto guide=transformBody(body,Transform3::translation(alongV?Vec3{0,10,0}:Vec3{10,0,0}));
+        std::vector<SurfacePoleChange> edits;
+        for (int j=4;j<=13;++j) {
+            double w=std::sin(kPi*(j-3)/11.);
+            edits.push_back({alongV?j:13,alongV?13:j,{0,0,.2*w*w}});
+        }
+        auto noisy=editSheetPoles(body,edits);
+        auto middle=alongV?Vec3{5,10,0}:Vec3{10,5,0};
+        auto moving=surface_fixture::edgeNear(noisy,middle);
+        auto fixed=surface_fixture::edgeNear(guide,middle);
+        MatchReport r;
+        auto out=matchSurface(noisy,{face,moving},guide,{guide.faces().front(),fixed},
+                              {3,false,1.,1.e-6,true,true},&r);
+        valid(out);
+        const auto &m=r.fair;
+        FK_CHECK(m.sections>0 && m.moved>0 && m.after<m.before && m.shift<=1.);
+        FK_CHECK(m.flipsAfter<=m.flipsBefore && m.turnsAfter<=m.turnsBefore);
+        FK_CHECK(r.rate<1.e-8 && r.angle<1.e-8 && r.curvature<1.e-8 && r.gap<1.e-10);
+        for (double t:{0.,.137,.5,.884,1.}) for (double q:{0.,.5,1.}) {
+            Vec3 a[16],b[16];
+            noisy.face(face).surface->evaluate(alongV?t:q,alongV?q:t,3,a);
+            out.face(face).surface->evaluate(alongV?t:q,alongV?q:t,3,b);
+            for (int i=0;i<4;++i) for (int j=0;j<=3-i;++j)
+                FK_CHECK(distance(a[4*i+j],b[4*i+j])<1.e-8);
+        }
+    }
+}
+
+FK_TEST(SectionFairingLimitsAndManualEdits) {
+    auto body=surface_fixture::patch();
+    auto face=body.faces().front();
+    auto plane=grid(10);
+    body.face(face).surface=plane;
+    FairingReport report;
+    auto same=regularizeSurface(body,face,plane,{},.01,report,-1,false,true);
+    FK_CHECK(same==plane && !report.moved);
+    auto noisy=editSheetPoles(body,{{4,5,{0,0,.3}}});
+    const SurfaceFacePoleChange edit{face,{{4,4,{0,0,.03}}},{}};
+    auto change=regularizeSurfacePoles(noisy,edit,1.e-6,.002,report,true);
+    FK_CHECK(report.moved && report.after<report.before && report.shift<=.0020000001);
+    FK_CHECK(change.replacement->pole(4,4).z()==.03);
+    FK_CHECK(change.replacement->pole(4,5).z()<.3);
+    valid(editBodyFacesPoles(noisy,{change}));
+    auto hole=surface_fixture::patch(true);
+    hole.face(face).surface=plane;
+    auto protectedSurface=regularizeSurface(hole,face,plane,{},.01,report,-1,false,true);
+    FK_CHECK(protectedSurface==plane && !report.moved && !report.sections);
+}

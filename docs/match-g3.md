@@ -1,5 +1,7 @@
 # Match G3 e regolarizzazione delle superfici
 
+Per la nuova opzione preselezionata con la regolarizzazione consulta [Guida con la curvatura delle sezioni](guida-curvatura.md). Le prove di questa pagina riguardano il metodo dello schema 19, disponibile togliendo la spunta alla guida per curvatura.
+
 ## Come usarli
 
 Apri **Superfici → Match Surface**, clicca nella vista prima la faccia mobile e poi la guida. Se il programma non trova un unico bordo condiviso, indica i due bordi. Seleziona **G3 · Variazione della curvatura**. Controlla in anteprima lo spostamento dei poli e gli scarti. **Regolarizza i poli interni** è facoltativo e viene ricalcolato automaticamente a ogni rigenerazione. Si può usare anche con G0, G1 e G2.

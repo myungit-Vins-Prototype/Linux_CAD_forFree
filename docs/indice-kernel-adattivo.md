@@ -1,5 +1,9 @@
 # Indice delle ottimizzazioni adattive di ForgeCAD
 
+## Regolarizzazione per curvatura · 31/12/2026
+
+La [guida per sezioni](guida-curvatura.md) in `fk_section_fairing.cpp` calcola la curvatura normale sulle derivate NURBS. La stessa maschera di `fk_surface_fairing.cpp` protegge giunti e rifili. Ogni fascia indipendente conserva lo stato precedente quando il controllo nelle due direzioni rifiuta il passo.
+
 ## Match Surface associativo · 31/12/2026
 
 [Match Surface](match-surface.md) usa un cambio di base esatto sui bordi naturali, oppure risolve le condizioni direttamente sui rifili UV. [G3 e regolarizzazione](match-g3.md) descrive i controlli in doppia precisione, la protezione dei poli vincolati e le prove su Hook e Bottle. Per il solo G3 si valuta un blocco locale sul bordo alto razionale. La valutazione NURBS generale rimane invariata.

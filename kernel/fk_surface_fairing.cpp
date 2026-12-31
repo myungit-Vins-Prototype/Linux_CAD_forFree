@@ -1,4 +1,5 @@
 #include "fk_surface_fairing.h"
+#include "fk_section_fairing.h"
 #include "fk_bspline_basis.h"
 #include "fk_cancel.h"
 #include "fk_classify_uv.h"
@@ -103,7 +104,7 @@ bool sameOrientation(const BSplineSurface &a,const BSplineSurface &b) {
 
 BSplineSurfacePtr regularizeSurface(const Body &body, FaceId face, const BSplineSurfacePtr &input,
                                     const std::vector<SurfacePoleChange> &locked, double limit, FairingReport &report,
-                                    int matchAxis,bool high) {
+                                    int matchAxis,bool high,bool sections) {
     if (!input || !body.contains(face) || !std::isfinite(limit) || limit<=0)
         throw std::domain_error("Parametri di regolarizzazione non validi.");
     const auto &s=*input;
@@ -121,6 +122,12 @@ BSplineSurfacePtr regularizeSurface(const Body &body, FaceId face, const BSpline
             const auto &axis=matchAxis?v:u;
             const int pos=matchAxis?j:i;
             if ((high ? axis.n-1-pos : pos)>=axis.p) fixed[i*v.n+j]=true;
+            if (sections) {
+                // Il supporto di un polo condiviso oltrepasserebbe il nodo:
+                // non correggere la campata intatta dall'altro lato.
+                if (high ? axis.knots[pos]<axis.knots[axis.n-1]
+                         : axis.knots[pos+axis.p+1]>axis.knots[axis.p+1]) fixed[i*v.n+j]=true;
+            }
         }
         initial[i*v.n+j]=s.pole(i,j);
         if (s.isRational()) weights.push_back(s.weight(i,j));
@@ -132,7 +139,6 @@ BSplineSurfacePtr regularizeSurface(const Body &body, FaceId face, const BSpline
     }
     report={};
     if (std::all_of(fixed.begin(),fixed.end(),[](bool locked){return locked;})) return input;
-    const auto du=u.differences(),dv=v.differences();
     // Su campate molto brevi anche uno spostamento piccolo rispetto
     // al pezzo può superare la distanza tra poli adiacenti.
     std::vector<double> radius(count,limit);
@@ -140,6 +146,13 @@ BSplineSurfacePtr regularizeSurface(const Body &body, FaceId face, const BSpline
         for (int offset:{-v.n,-1,1,v.n})
             radius[i]=std::min(radius[i],.15*distance(initial[i],initial[i+offset]));
     }
+    if (sections) {
+        auto result=detail::fairSections(input,fixed,radius,initial,weights,matchAxis,report);
+        if (result!=input && !sameOrientation(s,*result))
+            throw std::domain_error("Regolarizzazione per sezioni con inversione locale.");
+        return result;
+    }
+    const auto du=u.differences(),dv=v.differences();
     auto xyz=initial;
     std::vector<Vec3> gradient(count);
     std::vector<double> diag(count);

@@ -260,7 +260,7 @@ BSplineSurfacePtr matchTrim(const Body &source,FaceId face,const MatchTrace &a,c
     BSplineSurfacePtr support=std::make_shared<BSplineSurface>(s.uDegree(),s.vDegree(),s.uKnots(),s.vKnots(),
                                                                nu,nv,std::move(poles),std::move(weights));
     if (o.regularize) {
-        support=regularizeSurface(source,face,support,{},o.maxPoleShift,report.fair);
+        support=regularizeSurface(source,face,support,{},o.maxPoleShift,report.fair,-1,false,o.sectionFairing);
         report.maxPoleShift=report.fair.shift;
         for (auto [k,id]:active)
             report.maxPoleShift=std::max(report.maxPoleShift,distance(s.pole(k/nv,k%nv),support->pole(k/nv,k%nv)));

@@ -30,7 +30,7 @@ Le prove in memoria di `tests/test_shape_analysis.cpp` illustrano tre decisioni 
 - **Riempimento**. Su un quadrato piano di lato 10 mm, la guida centrale rettilinea produce un taglio piano. Con la guida parabolica alta 1 mm il taglio a Y = 4 mm presenta un massimo interno di circa 0,11337 mm⁻¹, senza inversioni di segno.
 - **Rete**. Con gli stessi contorni e la stessa curva centrale alta 1 mm, due celle di Coons hanno tratti di sezione rettilinei e un salto di tangenza di 22,62° al centro del bordo comune. Con curva centrale rettilinea il giunto è entro soglia. Se interessa una transizione continua e la curva può essere una guida, in questo caso il Riempimento offre un’alternativa alla rete. Le due costruzioni impongono vincoli diversi.
 
-Resta aperto il miglioramento automatico della forma a parità di vincoli. In particolare la rete conserva la costruzione C0 tra celle. Un intervento sui poli deve verificare esplicitamente le guide, le sezioni, gli orli rifilati e i raccordi da mantenere.
+Match Surface e Poli NURBS ora offrono la [regolarizzazione per curvatura delle sezioni normali](guida-curvatura.md) con i vincoli ricavabili dal corpo e dai poli manuali. In particolare la rete conserva la costruzione C0 tra celle. Un intervento sui poli deve verificare esplicitamente le guide, le sezioni, gli orli rifilati e i raccordi da mantenere.
 
 ## Hook e Bottle
 

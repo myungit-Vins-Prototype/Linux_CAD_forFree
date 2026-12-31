@@ -163,6 +163,12 @@ static void surfaceTools() {
                 require(mobile && fixed && movingEdge && fixedEdge && order && order->count()==4 && panel->findChild<QCheckBox *>("matchRegularize") &&
                         !panel->findChild<QComboBox *>("matchMoving") && !panel->findChild<QComboBox *>("matchFixed"),
                         "Match senza elenchi di superfici");
+                auto *fair=panel->findChild<QCheckBox *>("matchRegularize");
+                auto *sections=panel->findChild<QCheckBox *>("matchSectionFairing");
+                require(sections && sections->isChecked() && !sections->isEnabled(),"Sezioni inattive prima della regolarizzazione");
+                fair->click();
+                require(sections->isEnabled(),"Guida per sezioni attivabile");
+                fair->click();
                 clickMatch(model,{5,5,0});
                 clickMatch(model,{15,5,.15f});
                 require(movingEdge->isChecked() && model.pickBodies_==QVector<int>{0} &&
@@ -232,6 +238,19 @@ static void surfaceTools() {
                 "G3 e regolarizzazione persistenti");
         auto extras=QJsonDocument::fromJson(surfaceToolsExtras(advanced.extrusions)).object();
         require(extras["schema"].toInt()==19,"Schema Match G3");
+        require(!third.extrusions.last().surfaceTool.sectionFairing,"Schema 19 conserva il metodo sulla rete");
+        auto guided=advanced.extrusions;
+        guided.last().surfaceTool.sectionFairing=true;
+        const auto guidedData=surfaceToolsExtras(guided);
+        auto decoded=advanced.extrusions;
+        clientOk(applySurfaceToolsExtras(guidedData,decoded));
+        require(decoded.last().surfaceTool.sectionFairing && decoded.last().surfaceTool.regularize,"Guida per sezioni persistente");
+        auto bad=QJsonDocument::fromJson(guidedData).object();
+        require(bad["schema"].toInt()==20,"Schema delle sezioni");
+        bad["schema"]=19;
+        require(!applySurfaceToolsExtras(QJsonDocument(bad).toJson(),invalid).isEmpty(),"Schema 19 rifiuta sezioni");
+        clientOk(applySurfaceToolsExtras(QJsonDocument(extras).toJson(),decoded));
+        require(!decoded.last().surfaceTool.sectionFairing,"Nessun residuo delle sezioni");
         extras["schema"]=18;
         require(!applySurfaceToolsExtras(QJsonDocument(extras).toJson(),invalid).isEmpty(),"Schema 18 rifiuta G3");
         reopened.undo();
