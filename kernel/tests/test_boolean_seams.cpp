@@ -44,6 +44,55 @@ void checkSeam(const Body &body) {
 
 // Impronte complanari sul piano z=0. L'intersezione regolarizzata è vuota,
 // indipendentemente da quanto sporge il disco oltre il bordo della base.
+// Cilindri internamente tangenti. Il taglio si attraversa in un punto:
+// lì le due spalle dell'intersezione incontrano il mantello opposto.
+// Su una differenza i due settori devono invece avere vertici distinti.
+void checkCrossedCylinders() {
+    const Body upright = makeCylinder(Frame3({0,0,-20}, {0,0,1}, {1,0,0}), 10, 40);
+    // Volume comune ad assi ortogonali, integrale per 0 <= y <= 10
+    // di 4 (10-y) sqrt(y (10+y)). Per assi inclinati cambia il Jacobiano.
+    const double common = 500.0 * (11.0 / 6.0 * std::sqrt(8.0) - 1.5 * std::acosh(3.0));
+    for (double tilt : {0., .48}) {
+        const double x = std::cos(tilt), z = std::sin(tilt);
+        const Vec3 axis{x,0,z};
+        const Body tool = makeCylinder(Frame3(Vec3{0,5,0} - 20 * axis, axis, {0,1,0}), 5, 40);
+        for (bool reverse : {false,true}) {
+            const Body &a = reverse ? tool : upright, &b = reverse ? upright : tool;
+            for (auto op : {BooleanOperation::Unite, BooleanOperation::Intersect, BooleanOperation::Subtract}) {
+                BooleanOptions options;
+                options.threads = reverse ? 4 : 1;
+                options.unifySameDomain = !reverse;
+                const Body result = booleanOperation(a,b,op,options);
+                const double overlap = common / x;
+                const double expected = op == BooleanOperation::Intersect ? overlap :
+                    (op == BooleanOperation::Unite ? 5000. : reverse ? 1000. : 4000.) * kPi - overlap;
+                const Body copy = readBodyBinary(writeBodyBinary(result));
+                require(checkBody(copy, {true,true,true}).empty(), "incrocio dei contorni al nodo dei cilindri");
+                int visits = 0;
+                for (VertexId v : copy.vertices())
+                    if (distance(copy.vertex(v).point, {0,10,0}) <= linearResolution()) ++visits;
+                require(visits == (op == BooleanOperation::Subtract ? 2 : 1), "ventagli errati al nodo dei cilindri");
+                checked(copy, expected);
+                if (op != BooleanOperation::Subtract) continue;
+                // STEP può restituire un corpo per ogni guscio solido.
+                ExchangeBody entry;
+                entry.name = "crossed-cylinders";
+                entry.body = copy;
+                const auto imported = readStep(writeStep({entry}));
+                require(imported.notes.empty() && imported.bodies.size() == (reverse ? 2u : 1u),
+                        "STEP ha perso una parte nella sottrazione");
+                double volume = 0.;
+                for (const auto &part : imported.bodies) {
+                    require(checkBody(part.body, {true,true,true}).empty(), "contorni non validi dopo STEP");
+                    volume += massProperties(part.body).volume;
+                }
+                require(std::abs(volume - expected) < 1.e-6, "volume STEP dei cilindri errato");
+            }
+        }
+    }
+}
+
+
 void checkTangentJoint() {
     enum EdgeKind { Line, Internal, External };
     const auto at = [](double x, double y, double z) { return Frame3({x,y,z}, {0,0,1}, {1,0,0}); };
@@ -278,6 +327,7 @@ int main() {
         }
         checkCoincidentJoint();
         checkTangentJoint();
+        checkCrossedCylinders();
         checkShortCut();
         std::cout << "PASS giunto complanare e cucitura loft: unione/intersezione/differenza, ordini, UV, volumi, genealogia, mesh, STEP e parallelismo\n";
         return 0;

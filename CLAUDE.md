@@ -98,7 +98,7 @@ ctest --test-dir forgecad-release --output-on-failure
 
 30/12 [219](docs/regressioni-219.md) [±3%](docs/varianti-prt.md) [G/O](docs/ultimi-prt.md) [12](docs/dodici-variazioni.md) 149/154 716K 20CT. [R18](docs/raccordo-18.md) 112/113 33/33 147/154 R1, R0,8 OK 717K 10CT. 31/12 Valutazione sui rapporti, senza nuovi test. In 16/33 PRT la stessa lavorazione assorbe >50% in entrambe le build. Verificare intento dopo modifica.
 
-29/12 [L](docs/sformo-verifiche.md) [269](docs/booleane-tangenti.md) [382](docs/volumi-382.md) [3285](docs/svuota-3285.md) [39](docs/raccordo-39.md) [M](docs/massa-nurbs.md) [26](docs/verifica-volumi-26.md) [Trim T](docs/schizzo-tagli.md) 26/26 715/715 Linux T480 Qt210 PRT23= [Anelli](docs/consolidamento-kernel.md#svuota-su-anelli-di-raccordi) c7c11bc CI OK. /tmp −14 GiB, verifiche-tmp-29.tar.zst senza ELF.
+29/12 [L](docs/sformo-verifiche.md) [269](docs/booleane-tangenti.md) [382](docs/volumi-382.md) [3285](docs/svuota-3285.md) [39](docs/raccordo-39.md) [M](docs/massa-nurbs.md) [26](docs/verifica-volumi-26.md) [Trim T](docs/schizzo-tagli.md) 26/26 715/715 T480 Qt210 PRT23= [Anelli](docs/consolidamento-kernel.md#svuota-su-anelli-di-raccordi) c7c11bc. verifiche-tmp-29.tar.zst. [Nodo](docs/nodo-cilindri.md) 35±=.
 
 27/12 [Stress](docs/consolidamento-kernel.md) 13/14. PRT23 32→23, Scatola17/17. Sweep38+220 OK. 10k OK, 10k 6→0 ×3. L304+GL. Prec.6480×5 L24CT no GUI. CI 0f9758d 4/5 R4 143. [R→Sformo](docs/sformo-verifiche.md) 16→48/48, Qt4 STEP/PRT48 256×2. Mitra/apici, G1 50/50. 313/410, 52 nonconv. 954/1254, 916 completi. L653K/34CT. V5 rb1616 G937 V9 E2 384/570 V10 T11 66/66. 4576/6480+36/72. 44+16. L685K 305+GL Qt SAN PRT23=18err.
 

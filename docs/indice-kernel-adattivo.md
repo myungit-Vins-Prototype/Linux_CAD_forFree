@@ -1,5 +1,9 @@
 # Indice delle ottimizzazioni adattive di ForgeCAD
 
+## Booleane al nodo di tangenza · 01/01/2027
+
+[Contorni e vertici dei cilindri](nodo-cilindri.md). `fk_boolean.cpp` separa gli angoli per estremo dello spigolo, con indice diretto, e preserva il giro dei due lobi. Nel recupero degli intervalli di scambio `fk_exchange.cpp` verifica la chiusura solo per proiezioni coincidenti.
+
 ## Flessi delle sezioni · 01/01/2027
 
 [Isolamento degli zeri](flessi.md). `fk_section_inflection.cpp` scarta le campate fuori piano e usa intervalli e suddivisione locale su quelle rimaste. Limiti di 48.000 visite e 56 livelli per ricerca. In regolarizzazione il filtro si applica ai piani scelti e mediani. In anteprima è facoltativo e usa il supporto completo con classificazione dei punti nei rifili.

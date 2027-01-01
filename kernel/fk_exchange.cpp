@@ -451,6 +451,19 @@ Body assembleBody(const RawModel &input, bool solid, std::vector<std::string> *n
         } else if (e.start == e.end) {
             if (!domain.isFinite()) throw std::domain_error("edge chiuso su una curva illimitata");
             ts = domain.lo, te = domain.hi;
+        } else if (te == ts && domain.isFinite() && dynamic_cast<const BSplineCurve<3> *>(&curve)
+                   && distance(model.points[e.start], model.points[e.end]) == 0.0) {
+            // Un lobo esportato come spline limitata può chiudersi su
+            // due vertici distinti nello stesso punto. Entrambe le
+            // proiezioni scelgono allora lo stesso estremo. Recupera
+            // il dominio solo se è un giro chiuso e non degenere.
+            const Vec3 &point = model.points[e.start];
+            if (distance(curve.point(domain.lo), point) <= linearResolution()
+                && distance(curve.point(domain.hi), point) <= linearResolution()
+                && distance(curve.point(0.5 * (domain.lo + domain.hi)), point) > linearResolution()) {
+                ts = domain.lo;
+                te = domain.hi;
+            }
         } else if (te < ts && domain.isFinite()
                    && distance(curve.point(domain.lo), curve.point(domain.hi)) <= linearResolution()) {
             // Una B-spline chiusa non e' necessariamente periodica: la

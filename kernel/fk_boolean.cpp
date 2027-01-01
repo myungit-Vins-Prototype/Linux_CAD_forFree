@@ -1722,6 +1722,19 @@ std::vector<SubFace> BooleanBuilder::buildSubFacesOnce(int k, FaceId f, const st
         const double a = measureCycle(inner).area, b = measureCycle(outer).area;
         return a * b < 0 && a + b > 0;
     };
+    // All'autointersezione trasversale di un taglio chiuso, il giro
+    // esterno segue entrambi i lobi. Spezzarlo in due cicli cancellerebbe
+    // i due angoli tra lobi diversi, separando il vertice in assemblaggio.
+    // Escludi i ritorni sul gemello, le tangenze e i nodi del bordo.
+    auto crossesItself = [&](int h, int k) {
+        const int v = from[h];
+        const Piece &p = halfEdges[h], &q = halfEdges[k];
+        return outgoing[v].size() == 4 && !useChords[v] && p.cut && q.cut
+            && p.curve == q.curve && (p.range.hi == q.range.lo || q.range.hi == p.range.lo)
+            && distance(p.start(), p.end()) <= linearResolution()
+            && distance(q.start(), q.end()) <= linearResolution()
+            && distance(p.start(), q.start()) <= linearResolution();
+    };
     // Nei poli un contorno che ci ripassa (i rami di un contatto di ordine
     // superiore nel polo, tangenti tra loro) non si divide: nello spazio
     // (u, v) i suoi passaggi sono tratti distinti della linea del polo.
@@ -1734,6 +1747,7 @@ std::vector<SubFace> BooleanBuilder::buildSubFacesOnce(int k, FaceId f, const st
                     outer.insert(outer.end(), sequence.begin() + j, sequence.end());
                     if (doublyPeriodic && (windsBothWays(inner) || windsBothWays(outer))) continue;
                     if (tangentHole(inner, outer)) continue;
+                    if (sequence.size() == 2 && crossesItself(sequence[i], sequence[j])) continue;
                     addCycle(inner);
                     addCycle(outer);
                     return;
@@ -2095,28 +2109,31 @@ bool BooleanBuilder::keep(int k, Location location) const {
 void BooleanBuilder::splitVertices(std::vector<Vec3> &vertices, std::vector<Body::BuildEdge> &edges,
                                    const std::vector<Body::BuildFace> &faces) {
     auto endOf = [&](const Body::BuildFin &fin) { return fin.sense ? edges[fin.edge].end : edges[fin.edge].start; };
+    // Su un edge chiuso i due estremi geometricamente coincidenti
+    // possono appartenere a ventagli diversi. Ogni estremo collega
+    // solo i due angoli che lo usano sui lati opposti dello spigolo.
+    using End = std::pair<int, bool>;  // indice dell'edge, estremo finale
     struct Corner {
-        int vertex, in, out;  // edge che arriva e che parte
+        int vertex;
+        End in, out;
     };
     std::vector<Corner> corners;
     for (const Body::BuildFace &face : faces)
         for (const std::vector<Body::BuildFin> &loop : face.loops)
             for (std::size_t i = 0; i < loop.size(); ++i) {
                 const Body::BuildFin &in = loop[i], &out = loop[(i + 1) % loop.size()];
-                corners.push_back({endOf(in), in.edge, out.edge});
+                corners.push_back({endOf(in), {in.edge, in.sense}, {out.edge, !out.sense}});
             }
     std::vector<int> parent(corners.size());
     for (std::size_t i = 0; i < parent.size(); ++i) parent[i] = int(i);
     std::function<int(int)> find = [&](int i) { return parent[i] == i ? i : parent[i] = find(parent[i]); };
-    // Angoli nello stesso vertice che condividono un edge: stesso ombrello.
-    std::map<std::pair<int, int>, int> byVertexEdge;
+    std::vector<std::array<int, 2>> byEnd(edges.size(), {-1, -1});
     for (std::size_t i = 0; i < corners.size(); ++i)
-        for (int e : {corners[i].in, corners[i].out}) {
+        for (const End &end : {corners[i].in, corners[i].out}) {
             cancellationPoint();
-            const auto key = std::make_pair(corners[i].vertex, e);
-            const auto found = byVertexEdge.find(key);
-            if (found == byVertexEdge.end()) byVertexEdge[key] = int(i);
-            else parent[find(int(i))] = find(found->second);
+            int &other = byEnd[end.first][end.second];
+            if (other < 0) other = int(i);
+            else parent[find(int(i))] = find(other);
         }
     std::map<int, std::vector<int>> umbrellas;  // vertice -> radici degli ombrelli
     for (std::size_t i = 0; i < corners.size(); ++i) {
@@ -2133,10 +2150,8 @@ void BooleanBuilder::splitVertices(std::vector<Vec3> &vertices, std::vector<Body
             for (std::size_t i = 0; i < corners.size(); ++i) {
                 if (corners[i].vertex != vertex || find(int(i)) != roots[u]) continue;
                 // L'edge che arriva finisce qui, quello che parte comincia qui.
-                for (int e : {corners[i].in, corners[i].out}) {
-                    if (edges[e].start == vertex) edges[e].start = copy;
-                    if (edges[e].end == vertex) edges[e].end = copy;
-                }
+                for (const auto &[e, last] : {corners[i].in, corners[i].out})
+                    (last ? edges[e].end : edges[e].start) = copy;
             }
         }
 }
