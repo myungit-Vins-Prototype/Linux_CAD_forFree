@@ -584,8 +584,12 @@ FK_TEST(ObliqueStripFairingProtectsBoundaryRows) {
     FK_CHECK(band.cells>0 && band.stripBefore>band.stripAfter && band.stripPeakBefore>=band.stripPeakAfter);
     FK_CHECK(band.stripMaximumBefore.complete && band.stripMaximumAfter.complete &&
              band.stripMaximumAfter.nonIncreasing);
+    FK_CHECK(band.middleBefore.complete && band.middleAfter.complete);
+    FK_CHECK(band.middleAfter.roots.size()<=band.middleBefore.roots.size());
     FK_CHECK(report.planes.back().cells==0);
     for (const auto &p:report.planes) {
+        FK_CHECK(p.inflectionsBefore.complete && p.inflectionsAfter.complete);
+        FK_CHECK(p.inflectionsAfter.roots.size()<=p.inflectionsBefore.roots.size());
         FK_CHECK(p.cutMaximumBefore.complete && p.cutMaximumAfter.complete && p.cutMaximumAfter.nonIncreasing);
         FK_CHECK(p.pieces==1 && p.after<=p.before && p.peakAfter<=p.peakBefore);
         FK_CHECK(p.turnsAfter<=p.turnsBefore && p.flipsAfter<=p.flipsBefore);
@@ -694,4 +698,76 @@ FK_TEST(SectionPeakRationalTransformedSupport) {
     auto d=dot(placement.applyToPoint({0,0,.4}),n);
     auto peak=detail::sectionPeak(placed,detail::supportSpans(placed),n,{d,d});
     FK_CHECK(peak.complete && peak.lower<=2 && peak.upper>=2 && peak.upper-peak.lower<.00003);
+}
+
+namespace {
+// z''(u) = 12 ((u-a)^2-h^2). I due flessi possono essere molto
+// più vicini tra loro della distanza fra due stazioni del pettine.
+BSplineSurface inflectionPair(double a,double h,bool rational=false) {
+    std::vector<Vec3> poles;
+    std::vector<double> weights;
+    const double t=a*a-h*h;
+    for (double z:{0.,0.,t,3*t-a,6*t-4*a+1}) {
+        const int i=int(poles.size()/2);
+        for (int j=0;j<2;++j) {
+            poles.emplace_back(i*.25,j,z);
+            if (rational) weights.push_back(double(1<<i));
+        }
+    }
+    return BSplineSurface(4,1,{0,0,0,0,0,1,1,1,1,1},{0,0,1,1},5,2,poles,weights);
+}
+} // namespace
+
+FK_TEST(SectionInflectionsHiddenPair) {
+    const double a=.5025,h=.00001;
+    for (int j=0;j<=200;++j) FK_CHECK(std::abs(j/200.-a)>h);
+    const auto s=inflectionPair(a,h);
+    for (double angle:{0.,.03}) {
+        auto r=detail::sectionInflections(s,detail::supportSpans(s),{0,1,angle},.5);
+        FK_CHECK(r.complete && r.roots.size()==2);
+        if (r.roots.size()!=2) continue;
+        for (int j=0;j<2;++j) {
+            auto uv=r.roots[j];
+            FK_CHECK_NEAR(uv.x(),a+(j?1.:-1.)*h,1.e-8);
+            FK_CHECK_NEAR(dot(s.point(uv.x(),uv.y()),Vec3{0,1,angle}),.5,1.e-8);
+        }
+    }
+}
+
+FK_TEST(SectionInflectionsRationalPlacement) {
+    const double a=.48,h=.01;
+    auto basis=std::make_shared<const BSplineSurface>(inflectionPair(a,h,true));
+    const auto tr=Transform3::translation({3.,-4.,10.})*Transform3::rotation({},{1,0,0},.63);
+    BSplineSurface s(basis,tr);
+    auto n=tr.applyToVector({0,1,0});
+    auto r=detail::sectionInflections(s,detail::supportSpans(s),n,dot(n,tr.applyToPoint({0,.42,0})));
+    FK_CHECK(r.complete && r.roots.size()==2);
+    for (auto uv:r.roots) {
+        FK_CHECK_NEAR(std::abs(2*uv.x()/(1+uv.x())-a),h,1.e-8);
+        FK_CHECK_NEAR(uv.y(),.42,1.e-8);
+    }
+}
+
+FK_TEST(SectionInflectionsContactAndSingularity) {
+    const auto contact=inflectionPair(.5,0);
+    const auto flat=peakParabola(.5,0);
+    for (auto s:{&contact,&flat}) {
+        const auto r=detail::sectionInflections(*s,detail::supportSpans(*s),{0,1,0},.4);
+        FK_CHECK(r.complete && r.roots.empty());
+    }
+    FK_CHECK(!detail::sectionInflections(flat,detail::supportSpans(flat),{0,0,1},0).complete);
+}
+
+FK_TEST(SectionInflectionsOnKnotLine) {
+    // z = (u-1/2)^3, v=.5 appartiene a entrambe le campate.
+    std::vector<Vec3> poles;
+    for (int i=0;i<4;i++) for (int j=0;j<3;j++)
+        poles.emplace_back(i/3.,j*.5,i%2 ? .125 : -.125);
+    BSplineSurface s(3,1,{0,0,0,0,1,1,1,1},{0,0,.5,1,1},4,3,poles);
+    auto r=detail::sectionInflections(s,detail::supportSpans(s),{0,1,0},.5);
+    FK_CHECK(r.complete && r.roots.size()==1);
+    if (r.roots.size()==1) {
+        FK_CHECK_NEAR(r.roots[0].x(),.5,1.e-8);
+        FK_CHECK_NEAR(r.roots[0].y(),.5,1.e-8);
+    }
 }

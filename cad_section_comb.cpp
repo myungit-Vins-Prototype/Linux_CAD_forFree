@@ -5,6 +5,8 @@
 #include "fk_boolean.h"
 #include "fk_cancel.h"
 #include "fk_classify.h"
+#include "fk_classify_uv.h"
+#include <limits>
 #include "fk_intersect.h"
 #include "fk_sheet.h"
 #include "fk_surface_algo.h"
@@ -147,6 +149,48 @@ ShapeAnalysis analyzeSectionComb(const ExtrusionObject &object, const PreviewIns
         // denti coprirebbe il profilo, soprattutto sulle facce corte.
         const double pitch = extent.diagonal()/(18.*std::clamp(settings.density,1,16));
         const double mark = .004*extent.diagonal();
+        // Mantieni il pettine campionato. Su una NURBS con misura
+        // completa sostituisci solo i marcatori dei cambi di segno.
+        std::set<int> verified;
+        if (settings.verifySectionInflections) {
+            std::set<int> checked;
+            for (const auto &path:paths) {
+                if (path.teeth.size()<2 || !checked.insert(path.face).second) continue;
+                const FaceId id(path.face);
+                const auto *s=dynamic_cast<const BSplineSurface *>(body.face(id).surface.get());
+                if (!s) continue;
+                auto roots=Kernel::detail::sectionInflections(*s,Kernel::detail::supportSpans(*s),normal,cut.coordinate);
+                if (!roots.complete) {
+                    out.report << QStringLiteral("F%1 · flessi indeterminati, marcatori campionati.").arg(path.face);
+                    continue;
+                }
+                verified.insert(path.face);
+                FaceParameterClassifier clip(body,id,options.tolerance);
+                std::vector<Vec3> points;
+                int boundary=0;
+                for (auto uv:roots.roots) {
+                    auto where=clip.classify(uv);
+                    if (where==PointLocation::Inside) points.push_back(s->point(uv.x(),uv.y()));
+                    if (where==PointLocation::Boundary) ++boundary;
+                }
+                double nearest=std::numeric_limits<double>::infinity();
+                const Vec3 a=normalized(cross(normal,std::abs(normal.z())<.9 ? Vec3{0,0,1} : Vec3{1,0,0}));
+                const auto b=cross(normal,a);
+                for (size_t i=0;i<points.size();++i) {
+                    const auto &p=points[i];
+                    for (size_t j=0;j<i;++j) nearest=std::min(nearest,distance(p,points[j]));
+                    for (const auto &axis:{a+b,a-b}) {
+                        out.lines.append({displayPoint(p-mark*axis),pink});
+                        out.lines.append({displayPoint(p+mark*axis),pink});
+                    }
+                }
+                QString message=QStringLiteral("F%1 · flessi interni verificati %2").arg(path.face).arg(points.size());
+                if (std::isfinite(nearest))
+                    message+=QStringLiteral(" · distanza minima 3D %1 mm").arg(nearest,0,'g',6);
+                if (boundary) message+=QStringLiteral(" · esclusi sul rifilo %1").arg(boundary);
+                out.report << message+QStringLiteral(".");
+            }
+        }
         for (const auto &path : paths) {
             if (path.teeth.size()<2) continue;
             QVector3D previous, previousTip;
@@ -156,15 +200,16 @@ ShapeAnalysis analyzeSectionComb(const ExtrusionObject &object, const PreviewIns
                 const auto p = displayPoint(q.point);
                 const Vec3 end = q.point - (q.curvature*scale)*q.direction;
                 const auto tip = displayPoint(end);
-                const auto &color = q.inflection ? pink : q.extremum ? amber : cyan;
-                if (!have || q.extremum || q.inflection || distance(q.point,lastTooth)>=pitch || &q==&path.teeth.back()) {
+                const bool inflection=q.inflection && !verified.count(path.face);
+                const auto &color = inflection ? pink : q.extremum ? amber : cyan;
+                if (!have || q.extremum || inflection || distance(q.point,lastTooth)>=pitch || &q==&path.teeth.back()) {
                     out.lines.append({p,color}); out.lines.append({tip,color});
                     lastTooth=q.point;
                 }
                 // Al flesso il dente può avere lunghezza nulla. La crocetta
                 // distingue il marcatore dalla lunghezza misurata.
-                if (q.inflection || q.extremum) {
-                    const Vec3 center = q.inflection ? q.point : end;
+                if (inflection || q.extremum) {
+                    const Vec3 center = inflection ? q.point : end;
                     const Vec3 t = cross(normal,q.direction);
                     for (const Vec3 &axis : {t+q.direction,t-q.direction}) {
                         out.lines.append({displayPoint(center-mark*axis),color});
@@ -181,7 +226,7 @@ ShapeAnalysis analyzeSectionComb(const ExtrusionObject &object, const PreviewIns
             }
         }
         out.section = std::move(trace);
-        out.report << QStringLiteral("Tratti %1 · Estremi interni %2 · Cambi di segno %3. "
+        out.report << QStringLiteral("Tratti %1 · Estremi interni %2 · Cambi di segno %3 (campionati). "
                                      "Picco campionato |κ| %4 mm⁻¹ su F%5 in (%6, %7, %8) mm. Scala %9 mm².")
             .arg(count).arg(turns).arg(flips).arg(peak,0,'g',6).arg(peakFace)
             .arg(peakPoint.x(),0,'g',6).arg(peakPoint.y(),0,'g',6).arg(peakPoint.z(),0,'g',6).arg(scale,0,'g',5);

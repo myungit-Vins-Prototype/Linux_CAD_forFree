@@ -10,6 +10,11 @@ struct PeakBounds {
     bool nonIncreasing=false;
 };
 
+struct SectionInflections {
+    std::vector<Vec2> roots;
+    bool complete=false;
+};
+
 struct PlaneFairingReport {
     FairingPlane plane;
     int pieces=0;
@@ -17,6 +22,8 @@ struct PlaneFairingReport {
     double stripBefore=0,stripAfter=0; // integrale di |grad k|² dA, mm^-2
     double stripPeakBefore=0,stripPeakAfter=0;
     PeakBounds cutMaximumBefore,cutMaximumAfter,stripMaximumBefore,stripMaximumAfter;
+    SectionInflections inflectionsBefore,inflectionsAfter;
+    SectionInflections middleBefore,middleAfter; // solo per la fascia collegata
     bool supportOnly=false;
     double before=0,after=0,peakBefore=0,peakAfter=0;
     int turnsBefore=0,turnsAfter=0,flipsBefore=0,flipsAfter=0;

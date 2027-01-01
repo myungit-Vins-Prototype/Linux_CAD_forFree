@@ -55,23 +55,42 @@ static QString sectionNotice(const Kernel::FairingReport &r,const Kernel::Surfac
         else message+=sectionPeakText(a);
         if (r.moved && a.complete && !support) message+=QStringLiteral(" → ")+sectionPeakText(b);
     };
+    const auto inflections=[&](const Kernel::SectionInflections &a,const Kernel::SectionInflections &b,
+                               const Kernel::PlaneFairingReport &cut,double level,bool middle) {
+        message+=middle ? QStringLiteral("\nFlessi a metà fascia (d = %1 mm)").arg(level,0,'g',10)
+                        : QStringLiteral("\nFlessi verificati");
+        message+=cut.supportOnly ? QStringLiteral(" sul supporto NURBS · ") : QStringLiteral(" sulle campate mobili · ");
+        if (source && cut.supportOnly && !original.empty()) {
+            const auto prior=Kernel::detail::sectionInflections(*source,original,Kernel::sectionNormal(cut.plane),level);
+            message+=QStringLiteral("prima del Match %1 → dopo %2").arg(sectionInflectionsText(prior),sectionInflectionsText(a));
+            if (prior.complete && a.complete && prior.roots.size()<a.roots.size())
+                message+=QStringLiteral(" · nuovi flessi sulla faccia mobile");
+            return;
+        }
+        if (beforeMatch) message+=QStringLiteral("dopo Match ");
+        message+=sectionInflectionsText(a);
+        if (r.moved) message+=QStringLiteral(" → ")+sectionInflectionsText(b);
+    };
     for (size_t i=0;i<r.planes.size();++i) {
         const auto &cut=r.planes[i];
         const auto label=cut.plane.axis==3 ?
             QStringLiteral("Obliquo %1° / %2° · d").arg(cut.plane.azimuth).arg(cut.plane.elevation) :
             QString(QStringLiteral("XYZ").at(cut.plane.axis));
-        message+=QStringLiteral("\n%1 = %2 mm · energia %3 → %4 mm⁻³ · picco campionato |κ| %5 → %6 mm⁻¹ · estremi %7→%8 · cambi di segno %9→%10")
+        message+=QStringLiteral("\n%1 = %2 mm · energia %3 → %4 mm⁻³ · picco campionato |κ| %5 → %6 mm⁻¹ · estremi %7→%8 · cambi di segno campionati %9→%10")
             .arg(label).arg(cut.plane.coordinate,0,'g',10)
             .arg(cut.before,0,'g',6).arg(cut.after,0,'g',6)
             .arg(cut.peakBefore,0,'g',6).arg(cut.peakAfter,0,'g',6)
             .arg(cut.turnsBefore).arg(cut.turnsAfter).arg(cut.flipsBefore).arg(cut.flipsAfter);
         maximum(cut.cutMaximumBefore,cut.cutMaximumAfter,cut.supportOnly,cut.plane,cut.plane.coordinate);
+        inflections(cut.inflectionsBefore,cut.inflectionsAfter,cut,cut.plane.coordinate,false);
         if (cut.plane.toNext) {
             if (!cut.cells) message+=QStringLiteral("\nFascia senza campate modificabili misurate.");
             else message+=QStringLiteral("\nFascia fino al taglio successivo · energia %1 → %2 mm⁻² · picco campionato |κ| %3 → %4 mm⁻¹")
                 .arg(cut.stripBefore,0,'g',6).arg(cut.stripAfter,0,'g',6)
                 .arg(cut.stripPeakBefore,0,'g',6).arg(cut.stripPeakAfter,0,'g',6);
-            maximum(cut.stripMaximumBefore,cut.stripMaximumAfter,cut.supportOnly,cut.plane,r.planes.at(i+1).plane.coordinate);
+            const double end=r.planes.at(i+1).plane.coordinate;
+            maximum(cut.stripMaximumBefore,cut.stripMaximumAfter,cut.supportOnly,cut.plane,end);
+            inflections(cut.middleBefore,cut.middleAfter,cut,.5*cut.plane.coordinate+.5*end,true);
         }
     }
     return message;

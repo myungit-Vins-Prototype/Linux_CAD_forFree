@@ -100,9 +100,11 @@ PlaneControl::PlaneControl(const Body &source,FaceId face,const BSplineSurfacePt
         r.supportOnly=supportOnly;
         const auto normal=sectionNormal(plane);
         const double d=plane.coordinate;
+        r.inflectionsBefore=r.inflectionsAfter=sectionInflections(*surface,spans,normal,d);
         r.cutMaximumBefore=r.cutMaximumAfter=sectionPeak(*surface,spans,normal,{d,d});
         if (plane.toNext) {
             const double e=planes[i+1].coordinate;
+            r.middleBefore=r.middleAfter=sectionInflections(*surface,spans,normal,.5*d+.5*e);
             r.stripMaximumBefore=r.stripMaximumAfter=sectionPeak(*surface,spans,normal,{std::min(d,e),std::max(d,e)});
         }
         if (plane.toNext && !supportOnly) {
@@ -175,10 +177,17 @@ bool PlaneControl::improves(const BSplineSurfacePtr &candidate,FairingReport &re
             after=sectionPeak(*candidate,spans,n,range,initial.get(),before.lower);
             return after.complete && after.nonIncreasing;
         };
-        if (!check({d,d},r.cutMaximumBefore,r.cutMaximumAfter)) return false;
+        const auto preserve=[&](double level,const SectionInflections &before,SectionInflections &after) {
+            if (!before.complete) return false;
+            after=sectionInflections(*candidate,spans,n,level);
+            return after.complete && after.roots.size()<=before.roots.size();
+        };
+        if (!preserve(d,r.inflectionsBefore,r.inflectionsAfter) ||
+            !check({d,d},r.cutMaximumBefore,r.cutMaximumAfter)) return false;
         if (r.plane.toNext) {
             const double e=report.planes[i+1].plane.coordinate;
-            if (!check({std::min(d,e),std::max(d,e)},r.stripMaximumBefore,r.stripMaximumAfter)) return false;
+            if (!preserve(.5*d+.5*e,r.middleBefore,r.middleAfter) ||
+                !check({std::min(d,e),std::max(d,e)},r.stripMaximumBefore,r.stripMaximumAfter)) return false;
         }
     }
     best=gain;

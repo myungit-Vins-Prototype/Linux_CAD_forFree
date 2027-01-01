@@ -15,4 +15,9 @@ std::vector<SectionSpan> supportSpans(const BSplineSurface &s);
 PeakBounds sectionPeak(const BSplineSurface &s,const std::vector<SectionSpan> &spans,
                        Vec3 normal,Interval range,const BSplineSurface *original=nullptr,
                        double previousLower=0);
+
+// Zeri trasversali del campo di curvatura sul livello n·S=d.
+// Un caso non isolato non autorizza un passo di regolarizzazione.
+SectionInflections sectionInflections(const BSplineSurface &s,const std::vector<SectionSpan> &spans,
+                                      Vec3 normal,double coordinate);
 } // namespace ForgeCad::Kernel::detail

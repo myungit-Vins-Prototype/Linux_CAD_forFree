@@ -1,5 +1,9 @@
 # Indice delle ottimizzazioni adattive di ForgeCAD
 
+## Flessi delle sezioni · 01/01/2027
+
+[Isolamento degli zeri](flessi.md). `fk_section_inflection.cpp` scarta le campate fuori piano e usa intervalli e suddivisione locale su quelle rimaste. Limiti di 48.000 visite e 56 livelli per ricerca. In regolarizzazione il filtro si applica ai piani scelti e mediani. In anteprima è facoltativo e usa il supporto completo con classificazione dei punti nei rifili.
+
 ## Massimi di curvatura · 01/01/2027
 
 [Controllo tra campioni](massimi-sezioni.md). `fk_section_peak.cpp` suddivide le campate di Bézier in coordinate omogenee. Scarta celle per proiezione e condizioni necessarie di massimo. In regolarizzazione il confronto segue i filtri campionati e può escludere un passo incerto. In anteprima la misura sul supporto NURBS è facoltativa. Il budget è di 24.000 celle visitate per misura, oltre alla selezione delle campate.

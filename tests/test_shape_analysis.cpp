@@ -134,6 +134,17 @@ static void testSectionComb() {
     require(peak.contains("massimo |κ| sul supporto NURBS senza rifili · [") &&
             verified.grid.size()==section.grid.size(),"NURBS peak enclosure independent from display teeth");
     options.verifySectionPeak=false;
+    options.verifySectionInflections=true;
+    for (int density:{1,16}) {
+        options.density=density;
+        const auto flex=analyzeSectionComb(object,options);
+        require(flex.report.join(' ').contains("flessi interni verificati 1"),"inflection independent of density");
+    }
+    options.density=5;
+    object.forgeBody = std::make_shared<Body>(analysisSheet(wave,true));
+    const auto throughHole=analyzeSectionComb(object,options);
+    require(throughHole.report.join(' ').contains("flessi interni verificati 0"),"inflection removed by trim");
+    options.verifySectionInflections=false;
     object.forgeBody = std::make_shared<Body>(analysisSheet(wave,true));
     options.lines = Lines::SectionX;
     section = analyzeSectionComb(object,options);

@@ -6491,6 +6491,7 @@ static void solidTrims() {
                 panel->findChild<QDoubleSpinBox *>("previewSectionAzimuth") &&
                 panel->findChild<QDoubleSpinBox *>("previewSectionElevation") &&
                 panel->findChild<QCheckBox *>("previewSectionPeaks") &&
+                panel->findChild<QCheckBox *>("previewSectionInflections") &&
                 panel->findChild<QCheckBox *>("previewAnimateZebra") && panel->findChild<QSpinBox *>("previewSectionPercent"),
                 "controlli di analisi in anteprima, spenti all'apertura");
     }
@@ -6571,6 +6572,12 @@ static void solidTrims() {
             wait([&] { return hold->isEnabled() && view.previewLines_.section && !view.previewLinesCancel_; });
             require(view.previewInspection_.verifySectionPeak && view.preview_.geometry==body,
                     "controllo dei massimi senza rigenerazione del corpo");
+            auto *inflections=dialog.findChild<QCheckBox *>("previewSectionInflections");
+            require(!inflections->isHidden() && !inflections->isChecked(),"flessi NURBS facoltativi");
+            inflections->setChecked(true);
+            wait([&] { return hold->isEnabled() && view.previewLines_.section && !view.previewLinesCancel_; });
+            require(view.previewInspection_.verifySectionInflections && view.previewInspection_.verifySectionPeak &&
+                    view.preview_.geometry==body,"verifica flessi e massimi senza rigenerazione del corpo");
             hold->setChecked(true);
             require(!azimuth->isEnabled() && !elevation->isEnabled(), "confronto blocca anche gli angoli");
             lines->setCurrentIndex(int(Options::Lines::SectionZ));

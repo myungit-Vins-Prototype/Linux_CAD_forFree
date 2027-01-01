@@ -160,6 +160,10 @@ void addPreviewInspection(CadViewport *viewport, QDialog &dialog, QFormLayout *f
     peaks->setObjectName("previewSectionPeaks");
     peaks->setToolTip(QStringLiteral("Calcola un intervallo per il massimo di |κ| sulla sezione di ogni supporto NURBS attraversato. Include le parti esterne ai rifili. Il controllo può richiedere alcuni secondi."));
     layout->addWidget(peaks);
+    auto *inflections = new QCheckBox(QStringLiteral("Verifica flessi NURBS tra i campioni"),box);
+    inflections->setObjectName("previewSectionInflections");
+    inflections->setToolTip(QStringLiteral("Isola i cambi di segno della curvatura anche fra due denti. Le crocette magenta indicano i flessi interni alla faccia. Un contatto con lo zero senza cambio di segno non viene contato."));
+    layout->addWidget(inflections);
     auto *through = new QCheckBox(QStringLiteral("Mostra anche le linee nascoste"), box);
     through->setObjectName("previewLinesThrough");
     layout->addWidget(through);
@@ -233,6 +237,7 @@ void addPreviewInspection(CadViewport *viewport, QDialog &dialog, QFormLayout *f
                                     : QStringLiteral("Densità delle linee per ogni famiglia"));
         scale->setVisible(mode == int(Lines::Combs) || section);
         peaks->setVisible(section);
+        inflections->setVisible(section);
         hold->setVisible(section);
         if (use) use->setVisible(section);
         through->setEnabled(mode != 0);
@@ -265,6 +270,7 @@ void addPreviewInspection(CadViewport *viewport, QDialog &dialog, QFormLayout *f
         options.through = through->isChecked();
         if (options.section()) {
             options.verifySectionPeak=peaks->isChecked();
+            options.verifySectionInflections=inflections->isChecked();
             options.reference = comparison->saved;
             if (options.lines==Lines::Oblique) {
                 options.azimuth=azimuth->value();
@@ -296,6 +302,7 @@ void addPreviewInspection(CadViewport *viewport, QDialog &dialog, QFormLayout *f
     QObject::connect(hold, &QCheckBox::toggled, box, change);
     QObject::connect(fixed, &QCheckBox::toggled, box, showOptions);
     QObject::connect(peaks, &QCheckBox::toggled, box, change);
+    QObject::connect(inflections, &QCheckBox::toggled, box, change);
     QObject::connect(through, &QCheckBox::toggled, box, change);
     QObject::connect(fixed, &QCheckBox::toggled, box, change);
     for (auto *spin:{coordinate,azimuth,elevation})

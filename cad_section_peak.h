@@ -11,4 +11,7 @@ inline QString sectionPeakText(const Kernel::PeakBounds &peak) {
         .arg(peak.lower*(1.-1.e-8),0,'g',9)
         .arg(peak.upper*(1.+1.e-8),0,'g',9);
 }
+inline QString sectionInflectionsText(const Kernel::SectionInflections &profile) {
+    return profile.complete ? QString::number(profile.roots.size()) : QStringLiteral("indeterminati");
+}
 } // namespace ForgeCad
