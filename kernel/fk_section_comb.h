@@ -1,7 +1,12 @@
 #pragma once
 #include "fk_boolean.h"
+#include "fk_classify.h"
+#include "fk_fairing_plane.h"
 
 namespace ForgeCad::Kernel {
+Vec3 sectionNormal(const FairingPlane &plane);
+Frame3 sectionFrame(const FairingPlane &plane,const Box &bounds);
+
 struct SurfaceCurvature {
     Vec3 normal;
     double minimum = 0, maximum = 0;

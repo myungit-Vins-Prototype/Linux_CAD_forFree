@@ -142,7 +142,7 @@ BSplineSurfacePtr regularizeSurface(const Body &body, FaceId face, const BSpline
     std::unique_ptr<detail::PlaneControl> guide;
     if (!planes.empty()) {
         if (!sections) throw std::domain_error("Attivare la regolarizzazione per sezioni per usare i piani.");
-        guide=std::make_unique<detail::PlaneControl>(body,face,input,planes,report,tolerance);
+        guide=std::make_unique<detail::PlaneControl>(body,face,input,planes,report,tolerance,fixed);
     }
     if (std::all_of(fixed.begin(),fixed.end(),[](bool locked){return locked;})) return input;
     // Su campate molto brevi anche uno spostamento piccolo rispetto

@@ -6485,7 +6485,11 @@ static void solidTrims() {
     static void checkInspectionPanel(QDialog *panel) {
         auto *modes = panel->findChild<QComboBox *>("previewCurvature");
         auto *zebra = panel->findChild<QCheckBox *>("previewZebra");
-        require(modes && modes->count() == 7 && !modes->currentIndex() && zebra && !zebra->isChecked() &&
+        using Lines=ForgeCad::PreviewInspectionOptions::Lines;
+        require(modes && modes->count()==8 && modes->itemText(int(Lines::Oblique))=="Sezione obliqua" &&
+                !modes->currentIndex() && zebra && !zebra->isChecked() &&
+                panel->findChild<QDoubleSpinBox *>("previewSectionAzimuth") &&
+                panel->findChild<QDoubleSpinBox *>("previewSectionElevation") &&
                 panel->findChild<QCheckBox *>("previewAnimateZebra") && panel->findChild<QSpinBox *>("previewSectionPercent"),
                 "controlli di analisi in anteprima, spenti all'apertura");
     }
@@ -6552,7 +6556,19 @@ static void solidTrims() {
                     "animazione senza ricalcolo delle linee");
             animate->setChecked(false);
             const int stoppedAngle = angle->value();
+            auto *azimuth=dialog.findChild<QDoubleSpinBox *>("previewSectionAzimuth");
+            auto *elevation=dialog.findChild<QDoubleSpinBox *>("previewSectionElevation");
+            lines->setCurrentIndex(int(Options::Lines::Oblique));
+            azimuth->setValue(37.25);
+            elevation->setValue(80.);
+            wait([&] { return hold->isEnabled() && view.previewLines_.section && !view.previewLinesCancel_; });
+            require(view.previewInspection_.azimuth==37.25 && view.previewInspection_.elevation==80. &&
+                    !azimuth->isHidden() && !elevation->isHidden(), "orientamento della sezione obliqua");
+            hold->setChecked(true);
+            require(!azimuth->isEnabled() && !elevation->isEnabled(), "confronto blocca anche gli angoli");
             lines->setCurrentIndex(int(Options::Lines::SectionZ));
+            require(azimuth->isHidden() && elevation->isHidden() && !hold->isChecked() &&
+                    !view.previewInspection_.reference,"il taglio assiale rilascia il piano obliquo");
             position->setValue(25);
             wait([&] { return hold->isEnabled() && !view.previewLines_.grid.isEmpty(); });
             require(stoppedAngle==angle->value(), "pausa sul fotogramma corrente");

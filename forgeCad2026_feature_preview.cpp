@@ -373,7 +373,8 @@ QString FeaturePreviewBuilder::previewKey(const ExtrusionObject &d, int index) {
         const auto &mapping=d.surfaceTool;
         if (mapping.regularize) parts << (mapping.sectionFairing ? QStringLiteral("FAIR_SECTION") : QStringLiteral("FAIR"));
         for (const auto &plane:mapping.fairingPlanes)
-            parts << QStringLiteral("FAIR_PLANE") << QString::number(plane.axis) << n(plane.coordinate);
+            parts << QStringLiteral("FAIR_PLANE") << QString::number(plane.axis) << n(plane.coordinate)
+                  << n(plane.azimuth) << n(plane.elevation) << QString::number(plane.toNext);
         if (mapping.mode == 6) parts << QStringLiteral("MATCH") << QString::number(mapping.matchOrder)
                                      << QString::number(mapping.matchReverse);
         parts << QStringLiteral("STC") << QString::number(mapping.poleContinuity);

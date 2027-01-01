@@ -1,4 +1,5 @@
 #include "fk_match_surface.h"
+#include "fk_section_strip.h"
 #include "surface_tools_fixture.h"
 #include "fk_test.h"
 #include "fk_surface_refit.h"
@@ -543,7 +544,9 @@ FK_TEST(PlaneFairingOnTrimmedFaceAndInvalidCuts) {
     auto same=regularizeSurface(body,face,s,{},.01,report,-1,false,true,{{1,5}});
     FK_CHECK(same==s && !report.moved && report.planes.size()==1 && report.planes[0].pieces==2);
     FK_CHECK(report.planes[0].before==0 && report.planes[0].after==0);
-    for (const auto &cuts:std::vector<FairingPlanes>{{{1,5},{1,15}},{{2,0}},{{3,1}},{{1,5},{1,5}},
+    for (const auto &cuts:std::vector<FairingPlanes>{{{1,5},{1,15}},{{2,0}},{{4,1}},{{1,5},{1,5}},
+                                                    {{3,1,181,0}},{{3,1,0,91}},{{3,1,NAN,0}},{{1,5,0,0,true}},
+                                                    {{3,4,90,5,true},{3,6,90,6}},
                                                     {{0,NAN}},FairingPlanes(maxFairingPlanes+1)}) {
         FK_CHECK_THROWS(regularizeSurface(body,face,s,{},.01,report,-1,false,true,cuts));
     }
@@ -565,4 +568,61 @@ FK_TEST(PlaneFairingMultipleCutsAndManualPole) {
     }
     FK_CHECK(change.replacement->pole(4,4).z()==.03);
     valid(editBodyFacesPoles(noisy,{change}));
+}
+
+FK_TEST(ObliqueStripFairingProtectsBoundaryRows) {
+    auto body=surface_fixture::patch();
+    auto face=body.faces().front();
+    body.face(face).surface=grid(10);
+    auto noisy=editSheetPoles(body,{{4,5,{0,0,.3}}});
+    const auto &s=dynamic_cast<const BSplineSurface&>(*noisy.face(face).surface);
+    FairingReport report;
+    auto change=regularizeSurfacePoles(noisy,{face,{},{}},1.e-6,.002,report,true,
+                                       {{3,4,90,5,true},{3,6,90,5}});
+    FK_CHECK(report.planes.size()==2 && report.moved>0 && report.shift<=.0020000001);
+    const auto &band=report.planes.front();
+    FK_CHECK(band.cells>0 && band.stripBefore>band.stripAfter && band.stripPeakBefore>=band.stripPeakAfter);
+    FK_CHECK(report.planes.back().cells==0);
+    for (const auto &p:report.planes) {
+        FK_CHECK(p.pieces==1 && p.after<=p.before && p.peakAfter<=p.peakBefore);
+        FK_CHECK(p.turnsAfter<=p.turnsBefore && p.flipsAfter<=p.flipsBefore);
+    }
+    for (int i=0;i<11;++i) for (int j=0;j<11;++j) if (i<4 || j<4 || i>6 || j>6)
+        FK_CHECK_NEAR(distance(change.replacement->pole(i,j),s.pole(i,j)),0.,0.);
+    valid(editBodyFacesPoles(noisy,{change}));
+}
+
+FK_TEST(SectionStripParabolicCylinder) {
+    // S=(u,v,u²). Alla quota Y=v la curvatura è 2/(1+4u²)^(3/2).
+    auto body=surface_fixture::patch();
+    auto s=std::make_shared<BSplineSurface>(2,1,std::vector<double>{0,0,0,1,1,1},
+          std::vector<double>{0,0,1,1},3,2,std::vector<Vec3>{{0,0,0},{0,1,0},{.5,0,0},{.5,1,0},{1,0,1},{1,1,1}});
+    body.face(body.faces().front()).surface=s;
+    const std::vector<bool> fixed(6,false);
+    double expected=0;
+    for (int i=0;i<10000;++i) {
+        double u=(i+.5)/10000;
+        expected+=576*u*u/std::pow(1+4*u*u,5.5)/10000;
+    }
+    expected*=8./15; // integrale di (4t(1-t))²
+    for (double width:{1.,1./256}) {
+        detail::SectionStrip strip(body,*s,fixed,{1,width},{1,0},1.e-6);
+        const auto m=strip.measure(*s);
+        FK_CHECK(m.cells>0 && m.peak>1.9 && m.peak<=2.);
+        FK_CHECK_NEAR(m.energy/width,expected,.002);
+    }
+}
+
+FK_TEST(SectionStripDetectsInteriorRipple) {
+    auto body=surface_fixture::patch();
+    auto f=body.faces().front();
+    auto flat=grid(10);
+    body.face(f).surface=flat;
+    const auto wave=editSheetPoles(body,{{5,5,{0,0,.3}}});
+    const auto &s=dynamic_cast<const BSplineSurface&>(*wave.face(f).surface);
+    // Il polo interno non modifica né le sezioni di bordo né le loro derivate G3.
+    detail::SectionStrip strip(body,*flat,std::vector<bool>(121,false),{1,0},{1,10},1.e-6);
+    FK_CHECK(strip.measure(*flat).energy==0.);
+    const auto m=strip.measure(s);
+    FK_CHECK(m.energy>0 && m.peak>0);
 }

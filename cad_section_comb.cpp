@@ -58,16 +58,24 @@ ShapeAnalysis analyzeSectionComb(const ExtrusionObject &object, const PreviewIns
     }
     if (box.isEmpty()) box=bounds;
     if (box.isEmpty()) { out.report << QStringLiteral("Nessuna faccia visibile."); return out; }
-    const int axis = int(settings.lines)-int(PreviewInspectionOptions::Lines::SectionX);
-    Vec3 normal{}, along{}, origin = .5*(bounds.lo+bounds.hi);
-    normal[axis] = 1;
-    along[(axis+1)%3] = 1;
-    origin[axis] = settings.reference ? settings.reference->coordinate : settings.sectionCoordinate.value_or(
-        box.lo[axis]+(box.hi[axis]-box.lo[axis])*std::clamp(settings.sectionPercent,1,99)/100.);
-    if (!isFinite(origin) || !std::isfinite(bounds.diagonal()))
-        throw std::invalid_argument("Piano di sezione non valido");
-    out.report << QStringLiteral("%1 = %2 mm.").arg(QStringLiteral("XYZ").at(axis)).arg(origin[axis],0,'g',9);
-    const Body plane = makePlaneSheet(Frame3(origin,normal,along),2*std::max(1.,bounds.diagonal()));
+    using Lines=PreviewInspectionOptions::Lines;
+    FairingPlane cut;
+    if (settings.lines==Lines::Oblique) cut={3,0.,settings.azimuth,settings.elevation};
+    else cut.axis=int(settings.lines)-int(Lines::SectionX);
+    const auto normal=sectionNormal(cut);
+    double lo=0,hi=0;
+    for (int i=0;i<3;++i) {
+        const double a=box.lo[i]*normal[i],b=box.hi[i]*normal[i];
+        lo+=std::min(a,b);
+        hi+=std::max(a,b);
+    }
+    cut.coordinate=settings.reference ? settings.reference->coordinate : settings.sectionCoordinate.value_or(
+        lo+(hi-lo)*std::clamp(settings.sectionPercent,1,99)/100.);
+    if (!cut.valid() || !std::isfinite(bounds.diagonal())) throw std::invalid_argument("Piano di sezione non valido");
+    const auto label=cut.axis==3 ? QStringLiteral("Obliquo · azimut %1° · elevazione %2° · d").arg(cut.azimuth).arg(cut.elevation)
+                                  : QString(QStringLiteral("XYZ").at(cut.axis));
+    out.report << QStringLiteral("%1 = %2 mm.").arg(label).arg(cut.coordinate,0,'g',9);
+    const Body plane=makePlaneSheet(sectionFrame(cut,bounds),2*std::max(1.,bounds.diagonal()));
     BooleanOptions options;
     options.threads = 1;
     std::vector<Profile> paths;
@@ -94,7 +102,7 @@ ShapeAnalysis analyzeSectionComb(const ExtrusionObject &object, const PreviewIns
             SectionTooth q;
             try {
                 const auto p = piece.curve->point(t);
-                if (std::abs(p[axis]-origin[axis])>options.tolerance ||
+                if (std::abs(dot(normal,p)-cut.coordinate)>options.tolerance ||
                     !sectionTooth(*face.surface,p,normal,options.tolerance,q)) {
                     ++uncertain; start=true; continue;
                 }
@@ -126,7 +134,7 @@ ShapeAnalysis analyzeSectionComb(const ExtrusionObject &object, const PreviewIns
     if (!count) out.report << QStringLiteral("Nessun tratto trasversale. Sposta il piano o cambia asse.");
     else {
         auto trace = std::make_shared<SectionTrace>();
-        trace->coordinate = origin[axis];
+        trace->coordinate = cut.coordinate;
         const double scale = settings.reference ? settings.reference->scale
             : settings.scale>0 ? settings.scale : (resolvedBend ? .12*extent.diagonal()/peak : 1.);
         trace->scale = scale;

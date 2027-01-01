@@ -198,7 +198,7 @@ private:
 
 // Controlli condivisi dai pannelli che producono una superficie o un solido.
 void addPreviewInspection(CadViewport *viewport, QDialog &dialog, QFormLayout *form,
-                          const std::function<QString(int,double)> &addPlane={});
+                          const std::function<QString(ForgeCad::Kernel::FairingPlane)> &addPlane={});
 
 // Anteprima dal vivo in una finestra di funzione: una riga "Anteprima" con lo
 // stato, `request` a ogni cambio dei valori; alla chiusura l'anteprima sparisce.

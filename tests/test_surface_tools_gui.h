@@ -284,6 +284,26 @@ static void surfaceTools() {
                 planes[1].axis==2 && planes[1].coordinate==160.,"Piani in coordinate modello persistenti");
         clientOk(applySurfaceToolsExtras(guidedData,decoded));
         require(decoded.last().surfaceTool.fairingPlanes.empty(),"Schema 20 ripristina le sezioni automatiche");
+        guided.last().surfaceTool.fairingPlanes={{3,-3,5,0,true},{3,0,5,0}};
+        auto linked=QJsonDocument::fromJson(surfaceToolsExtras(guided)).object();
+        require(linked["schema"].toInt()==22,"Schema delle fasce oblique");
+        clientOk(applySurfaceToolsExtras(QJsonDocument(linked).toJson(),decoded));
+        const auto &strip=decoded.last().surfaceTool.fairingPlanes;
+        require(strip.size()==2 && strip.front().toNext && !strip.back().toNext &&
+                strip.front().axis==3 && strip.front().azimuth==5 && strip.front().parallel(strip.back()),
+                "Orientamento e fascia persistenti");
+        for (const auto &value:QList<QByteArray>{"[[3,0,0,0,true]]","[[3,0,0,10,true],[3,1,0,11,false]]",
+                "[[3,1,45,91,false]]","[[3,1,0,0,1]]","[[3,1,30,0,true],[3,1,30,0,false]]"}) {
+            auto record=linked;
+            auto records=record["features"].toArray();
+            auto last=records.last().toObject();
+            last["fairingPlanes"]=QJsonDocument::fromJson(value).array();
+            records.replace(records.size()-1,last);
+            record["features"]=records;
+            require(!applySurfaceToolsExtras(QJsonDocument(record).toJson(),invalid).isEmpty(),"Fascia non valida");
+        }
+        linked["schema"]=21;
+        require(!applySurfaceToolsExtras(QJsonDocument(linked).toJson(),invalid).isEmpty(),"Schema 21 rifiuta le fasce");
         auto malformed=QJsonDocument::fromJson(planeData);
         for (const auto &value:QList<QByteArray>{"[]","[[3,0]]","[[0,1],[0,1]]","[[0.5,0]]","[[2,null]]","[[1,1e15]]"}) {
             auto record=malformed.object();

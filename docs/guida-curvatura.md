@@ -8,7 +8,7 @@ In **Poli NURBS** lo stesso comando agisce anche senza Match. Il suo limite rigu
 
 La guida è preselezionata per una nuova regolarizzazione. Il formato degli extra di superficie passa a **schema 20** per le sezioni automatiche e **schema 21** per i [piani scelti in Analisi](piani-curvatura.md). Le lavorazioni con regolarizzazione già salvate nello schema 19 conservano il metodo precedente. La chiave dell'anteprima distingue le due opzioni.
 
-Per giudicare il risultato usa **Analisi** e [Confronta con questa sezione](ondulazioni.md). Fissa piano e scala prima del cambio di metodo. Le sezioni piane X, Y o Z attraversano le facce visibili. Il valore riportato dal solutore riguarda invece i profili locali sulla parte della NURBS interessata. Con le sole sezioni automatiche un'energia minore può coesistere con un picco più alto in un singolo taglio. Premi **Usa questo piano per regolarizzare** per controllare anche il pettine su quel taglio.
+Per giudicare il risultato usa **Analisi** e [Confronta con questa sezione](ondulazioni.md). Fissa piano e scala prima del cambio di metodo. Le sezioni piane X, Y, Z o [oblique](fasce-oblique.md) attraversano le facce visibili. Il valore riportato dal solutore riguarda invece i profili locali sulla parte della NURBS interessata. Con le sole sezioni automatiche un'energia minore può coesistere con un picco più alto in un singolo taglio. Premi **Usa questo piano per regolarizzare** per controllare anche il pettine su quel taglio.
 
 ## Che cosa misura il kernel
 

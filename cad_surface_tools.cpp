@@ -31,11 +31,20 @@ static QString sectionNotice(const Kernel::FairingReport &r) {
         .arg(r.moved).arg(r.shift,0,'g',5).arg(r.sections).arg(100*(1-r.after/r.before),0,'g',3)
         .arg(r.turnsBefore).arg(r.turnsAfter).arg(r.flipsBefore).arg(r.flipsAfter);
     for (const auto &cut:r.planes) {
+        const auto label=cut.plane.axis==3 ?
+            QStringLiteral("Obliquo %1° / %2° · d").arg(cut.plane.azimuth).arg(cut.plane.elevation) :
+            QString(QStringLiteral("XYZ").at(cut.plane.axis));
         message+=QStringLiteral("\n%1 = %2 mm · energia %3 → %4 mm⁻³ · |κ| max %5 → %6 mm⁻¹ · estremi %7→%8 · cambi di segno %9→%10")
-            .arg(QStringLiteral("XYZ").at(cut.plane.axis)).arg(cut.plane.coordinate,0,'g',10)
+            .arg(label).arg(cut.plane.coordinate,0,'g',10)
             .arg(cut.before,0,'g',6).arg(cut.after,0,'g',6)
             .arg(cut.peakBefore,0,'g',6).arg(cut.peakAfter,0,'g',6)
             .arg(cut.turnsBefore).arg(cut.turnsAfter).arg(cut.flipsBefore).arg(cut.flipsAfter);
+        if (cut.plane.toNext) {
+            if (!cut.cells) message+=QStringLiteral("\nFascia senza campate modificabili misurate.");
+            else message+=QStringLiteral("\nFascia fino al taglio successivo · energia %1 → %2 mm⁻² · picco |κ| %3 → %4 mm⁻¹")
+                .arg(cut.stripBefore,0,'g',6).arg(cut.stripAfter,0,'g',6)
+                .arg(cut.stripPeakBefore,0,'g',6).arg(cut.stripPeakAfter,0,'g',6);
+        }
     }
     return message;
 }
@@ -348,7 +357,7 @@ void buildSurfaceTool(ExtrusionObject &body, int index, const QVector<SketchObje
 }
 QByteArray surfaceToolsExtras(const QVector<ExtrusionObject> &bodies) {
     QJsonArray records;
-    bool hasProfiles = false, hasMatch = false, advanced = false, sections = false, hasPlanes = false;
+    bool hasProfiles = false, hasMatch = false, advanced = false, sections = false, hasPlanes = false, extendedPlanes = false;
     bool mapping=false, multiple=false, targetSet=false, rigid=false, quilt=false, flatten=false, linked=false, solidTrim=false, refit=false, poleFaces=false;
     for (int i = 0; i < bodies.size(); ++i) {
         const auto &b = bodies[i];
@@ -381,7 +390,16 @@ QByteArray surfaceToolsExtras(const QVector<ExtrusionObject> &bodies) {
                 if (!p.fairingPlanes.empty()) {
                     hasPlanes=true;
                     QJsonArray cuts;
-                    for (auto plane:p.fairingPlanes) cuts.append(QJsonArray{plane.axis,plane.coordinate});
+                    for (const auto &plane:p.fairingPlanes) {
+                        QJsonArray cut{plane.axis,plane.coordinate};
+                        if (plane.axis==3 || plane.toNext) {
+                            extendedPlanes=true;
+                            cut.append(plane.azimuth);
+                            cut.append(plane.elevation);
+                            cut.append(plane.toNext);
+                        }
+                        cuts.append(cut);
+                    }
                     record["fairingPlanes"]=cuts;
                 }
             }
@@ -448,7 +466,7 @@ QByteArray surfaceToolsExtras(const QVector<ExtrusionObject> &bodies) {
                (body.surfaceTool.refitU > 64 || body.surfaceTool.refitV > 64);
     });
     return records.isEmpty() ? QByteArray()
-                             : QJsonDocument(QJsonObject{{"schema", hasPlanes ? 21 : sections ? 20 : advanced ? 19 : hasMatch ? 18 : hasProfiles ? 17 : std::any_of(bodies.cbegin(),bodies.cend(),[](const auto &b){return b.surfaceTool.poleContinuity>=3;}) ? 16 : influence ? 15 : analytic ? 14 : continuity ? 13 : extendedRefit ? 12 : poleFaces ? 11 : refit ? 10 : solidTrim ? 9 : linked ? 8 : flatten ? 7 : quilt ? 6 : rigid ? 5 : targetSet ? 4 : multiple ? 3 : mapping ? 2 : 1}, {"features", records}}).toJson(QJsonDocument::Compact);
+                             : QJsonDocument(QJsonObject{{"schema", extendedPlanes ? 22 : hasPlanes ? 21 : sections ? 20 : advanced ? 19 : hasMatch ? 18 : hasProfiles ? 17 : std::any_of(bodies.cbegin(),bodies.cend(),[](const auto &b){return b.surfaceTool.poleContinuity>=3;}) ? 16 : influence ? 15 : analytic ? 14 : continuity ? 13 : extendedRefit ? 12 : poleFaces ? 11 : refit ? 10 : solidTrim ? 9 : linked ? 8 : flatten ? 7 : quilt ? 6 : rigid ? 5 : targetSet ? 4 : multiple ? 3 : mapping ? 2 : 1}, {"features", records}}).toJson(QJsonDocument::Compact);
 }
 QString applySurfaceToolsExtras(const QByteArray &bytes, QVector<ExtrusionObject> &output) {
     auto bodies = output;
@@ -459,7 +477,7 @@ QString applySurfaceToolsExtras(const QByteArray &bytes, QVector<ExtrusionObject
             QJsonParseError error;
             const auto root = QJsonDocument::fromJson(bytes, &error).object();
             require(error.error == QJsonParseError::NoError && root.size() == 2 &&
-                        root["schema"].toInt(-1)>=1 && root["schema"].toInt(-1)<=21 &&
+                        root["schema"].toInt(-1)>=1 && root["schema"].toInt(-1)<=22 &&
                         root["features"].isArray(),
                     "Estensioni superfici danneggiate.");
             const auto integer = [](const QJsonValue &v, int low, int high) {
@@ -488,17 +506,29 @@ QString applySurfaceToolsExtras(const QByteArray &bytes, QVector<ExtrusionObject
                 p.fairingPlanes.clear();
                 if (o.contains("fairingPlanes")) {
                     const auto cuts=o["fairingPlanes"].toArray();
-                    require(root["schema"].toInt()==21 && p.sectionFairing && !cuts.isEmpty() &&
+                    require(root["schema"].toInt()>=21 && p.sectionFairing && !cuts.isEmpty() &&
                             cuts.size()<=Kernel::maxFairingPlanes,"Piani di sezione incompatibili con schema o funzione.");
                     for (const auto &cut:cuts) {
                         const auto a=cut.toArray();
-                        require(a.size()==2,"Piano di sezione incompleto.");
-                        const int axis=integer(a[0],0,2);
-                        const double value=a[1].toDouble(NAN);
-                        require(std::isfinite(value) && std::abs(value)<=1e9,"Quota di sezione non valida.");
+                        const bool extended=root["schema"].toInt()==22 && a.size()==5;
+                        require(a.size()==2 || extended,"Piano di sezione incompleto.");
+                        Kernel::FairingPlane plane{integer(a[0],0,extended?3:2),a[1].toDouble(NAN)};
+                        if (extended) {
+                            require(a[4].isBool(),"Vincolo di fascia non valido.");
+                            plane.azimuth=a[2].toDouble(NAN);
+                            plane.elevation=a[3].toDouble(NAN);
+                            plane.toNext=a[4].toBool();
+                        }
+                        require(plane.valid(),"Orientamento o quota di sezione non validi.");
                         for (const auto &other:p.fairingPlanes)
-                            require(axis!=other.axis || value!=other.coordinate,"Piano di sezione duplicato.");
-                        p.fairingPlanes.push_back({axis,value});
+                            require(!plane.parallel(other) || plane.coordinate!=other.coordinate,"Piano di sezione duplicato.");
+                        p.fairingPlanes.push_back(plane);
+                    }
+                    for (size_t j=0;j<p.fairingPlanes.size();++j) {
+                        const auto &plane=p.fairingPlanes[j];
+                        if (plane.toNext) require(j+1<p.fairingPlanes.size() && plane.parallel(p.fairingPlanes[j+1]) &&
+                            std::abs(plane.coordinate-p.fairingPlanes[j+1].coordinate)>Kernel::linearResolution(),
+                            "Fascia priva di due piani paralleli distinti.");
                     }
                 }
                 p.poleSoft=false; p.poleRadiusU=3; p.poleRadiusV=6;

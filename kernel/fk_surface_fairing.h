@@ -7,6 +7,9 @@ namespace ForgeCad::Kernel {
 struct PlaneFairingReport {
     FairingPlane plane;
     int pieces=0;
+    int cells=0;
+    double stripBefore=0,stripAfter=0; // integrale di |grad k|² dA, mm^-2
+    double stripPeakBefore=0,stripPeakAfter=0;
     double before=0,after=0,peakBefore=0,peakAfter=0;
     int turnsBefore=0,turnsAfter=0,flipsBefore=0,flipsAfter=0;
 };

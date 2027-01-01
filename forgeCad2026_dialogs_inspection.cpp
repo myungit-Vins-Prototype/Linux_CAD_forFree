@@ -4,7 +4,7 @@
 #include <QElapsedTimer>
 
 void addPreviewInspection(CadViewport *viewport, QDialog &dialog, QFormLayout *form,
-                          const std::function<QString(int,double)> &addPlane) {
+                          const std::function<QString(ForgeCad::Kernel::FairingPlane)> &addPlane) {
     if (!viewport) return;
     using Lines = ForgeCad::PreviewInspectionOptions::Lines;
     struct Comparison {
@@ -113,8 +113,25 @@ void addPreviewInspection(CadViewport *viewport, QDialog &dialog, QFormLayout *f
     lines->setAccessibleName(QStringLiteral("Curvatura in anteprima"));
     lines->addItems({QStringLiteral("Senza linee"), QStringLiteral("Linee di curvatura"), QStringLiteral("Pettini U/V"),
                      QStringLiteral("Sezione X · piano YZ"), QStringLiteral("Sezione Y · piano XZ"),
-                     QStringLiteral("Sezione Z · piano XY"), QStringLiteral("Giunzioni tra facce")});
+                     QStringLiteral("Sezione Z · piano XY"), QStringLiteral("Giunzioni tra facce"),
+                     QStringLiteral("Sezione obliqua")});
     layout->addWidget(lines);
+    const auto orientation=[&](const char *name,const QString &label,double limit,double initial) {
+        auto *spin=new QDoubleSpinBox(box);
+        spin->setObjectName(name);
+        spin->setPrefix(label);
+        spin->setSuffix(QStringLiteral("°"));
+        spin->setRange(-limit,limit);
+        spin->setDecimals(4);
+        spin->setKeyboardTracking(false);
+        spin->setValue(initial);
+        layout->addWidget(spin);
+        return spin;
+    };
+    auto *azimuth=orientation("previewSectionAzimuth",QStringLiteral("Azimut  "),180,30);
+    auto *elevation=orientation("previewSectionElevation",QStringLiteral("Elevazione  "),90,45);
+    auto *angles=note(QStringLiteral("Normale al piano. Azimut da X verso Y, elevazione dal piano XY verso Z. La quota è misurata lungo la normale dall’origine."));
+
     auto *density = slider("previewLineDensity",QStringLiteral("Densità"),1,16,5);
     auto *position = slider("previewSectionPercent",QStringLiteral("Posizione"),1,99,50);
     position->setToolTip(QStringLiteral("Posizione indicativa nell’ingombro delle facce visibili. Il rapporto indica la quota effettiva."));
@@ -125,7 +142,7 @@ void addPreviewInspection(CadViewport *viewport, QDialog &dialog, QFormLayout *f
     auto *coordinate = new QDoubleSpinBox(box);
     coordinate->setObjectName("previewSectionCoordinate");
     coordinate->setRange(-1e9,1e9);
-    coordinate->setDecimals(5);
+    coordinate->setDecimals(8);
     coordinate->setSuffix(QStringLiteral(" mm"));
     coordinate->setKeyboardTracking(false);
     layout->addWidget(coordinate);
@@ -164,9 +181,12 @@ void addPreviewInspection(CadViewport *viewport, QDialog &dialog, QFormLayout *f
         QObject::connect(use,&QPushButton::clicked,box,[=] {
             auto trace=comparison->current;
             if (!trace) return;
-            const int axis=lines->currentIndex()-int(Lines::SectionX);
-            if (axis<0 || axis>2) return;
-            feedback->setText(addPlane(axis,trace->coordinate));
+            ForgeCad::Kernel::FairingPlane cut;
+            if (lines->currentIndex()==int(Lines::Oblique))
+                cut={3,trace->coordinate,azimuth->value(),elevation->value()};
+            else cut={lines->currentIndex()-int(Lines::SectionX),trace->coordinate};
+            if (!cut.valid()) return;
+            feedback->setText(addPlane(cut));
             feedback->show();
         });
     }
@@ -182,6 +202,8 @@ void addPreviewInspection(CadViewport *viewport, QDialog &dialog, QFormLayout *f
         for (auto *row : {position->parentWidget(),density->parentWidget()}) row->setEnabled(!on);
         fixed->setEnabled(!on);
         coordinate->setEnabled(!on);
+        azimuth->setEnabled(!on);
+        elevation->setEnabled(!on);
         scale->setEnabled(!on);
     });
     rule();
@@ -193,7 +215,11 @@ void addPreviewInspection(CadViewport *viewport, QDialog &dialog, QFormLayout *f
     layout->addStretch();
     const auto showOptions = [=] {
         const int mode = lines->currentIndex();
-        const bool section = mode >= int(Lines::SectionX) && mode <= int(Lines::SectionZ);
+        const bool oblique=mode==int(Lines::Oblique);
+        const bool section=oblique || (mode>=int(Lines::SectionX) && mode<=int(Lines::SectionZ));
+        azimuth->setVisible(oblique);
+        elevation->setVisible(oblique);
+        angles->setVisible(oblique);
         const bool joints = mode == int(Lines::Joints);
         position->parentWidget()->setVisible(section && !fixed->isChecked());
         fixed->setVisible(section);
@@ -234,6 +260,10 @@ void addPreviewInspection(CadViewport *viewport, QDialog &dialog, QFormLayout *f
         options.through = through->isChecked();
         if (options.section()) {
             options.reference = comparison->saved;
+            if (options.lines==Lines::Oblique) {
+                options.azimuth=azimuth->value();
+                options.elevation=elevation->value();
+            }
             if (fixed->isChecked()) options.sectionCoordinate = coordinate->value();
             else options.sectionPercent = position->value();
         }
@@ -261,7 +291,8 @@ void addPreviewInspection(CadViewport *viewport, QDialog &dialog, QFormLayout *f
     QObject::connect(fixed, &QCheckBox::toggled, box, showOptions);
     QObject::connect(through, &QCheckBox::toggled, box, change);
     QObject::connect(fixed, &QCheckBox::toggled, box, change);
-    QObject::connect(coordinate, &QDoubleSpinBox::valueChanged, box, change);
+    for (auto *spin:{coordinate,azimuth,elevation})
+        QObject::connect(spin,&QDoubleSpinBox::valueChanged,box,change);
     for (auto *spin : {angle, frequency, density, position}) QObject::connect(spin, &QSpinBox::valueChanged, box, change);
     QObject::connect(scale, &QDoubleSpinBox::valueChanged, box, change);
 }

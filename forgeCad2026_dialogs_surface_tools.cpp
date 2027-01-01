@@ -22,10 +22,31 @@
 #include <cmath>
 #include <array>
 #include <QHeaderView>
+#include "cad_shape_analysis.h"
 namespace {
 class PlaneChoices final : public QWidget {
     using Planes=ForgeCad::Kernel::FairingPlanes;
+    using Plane=ForgeCad::Kernel::FairingPlane;
     Planes planes;
+    QWidget *panel;
+    void inspect(const Plane &p) {
+        using Lines=ForgeCad::PreviewInspectionOptions::Lines;
+        auto *lines=panel->findChild<QComboBox *>("previewCurvature");
+        if (!lines) return;
+        panel->findChild<QCheckBox *>("previewSectionHold")->setChecked(false);
+        lines->setCurrentIndex(int(Lines::None));
+        if (p.axis==3) {
+            panel->findChild<QDoubleSpinBox *>("previewSectionAzimuth")->setValue(p.azimuth);
+            panel->findChild<QDoubleSpinBox *>("previewSectionElevation")->setValue(p.elevation);
+        }
+        panel->findChild<QCheckBox *>("previewSectionFixed")->setChecked(true);
+        panel->findChild<QDoubleSpinBox *>("previewSectionCoordinate")->setValue(p.coordinate);
+        lines->setCurrentIndex(p.axis==3 ? int(Lines::Oblique) : int(Lines::SectionX)+p.axis);
+        if (auto *tabs=panel->findChild<QTabWidget *>("functionPanelTabs")) {
+            for (int k=0;k<tabs->count();++k) if (tabs->widget(k)->objectName()=="previewInspectionPage")
+                tabs->setCurrentIndex(k);
+        }
+    }
     QVBoxLayout *rows;
     QCheckBox *fair=nullptr,*sections=nullptr;
     void reload() {
@@ -36,8 +57,13 @@ class PlaneChoices final : public QWidget {
         }
         rows->addWidget(ForgeCad::Gui::wrappedNote(planes.empty()
             ? QStringLiteral("Sezioni normali automatiche. In Analisi puoi scegliere uno o più piani di taglio.")
-            : QStringLiteral("Piani di taglio in coordinate modello. Rimuovili tutti per tornare alle sezioni automatiche."),this));
+            : QStringLiteral("Per controllare la fascia, aggiungi due tagli paralleli in Analisi e collegali qui. Rimuovili tutti per tornare alle sezioni automatiche."),this));
         for (size_t i=0;i<planes.size();++i) {
+            const auto &p=planes[i];
+            if (p.axis==3) {
+                rows->addWidget(new QLabel(QStringLiteral("Obliquo · azimut %1° · elevazione %2°")
+                                .arg(p.azimuth).arg(p.elevation),this));
+            }
             auto *row=new QWidget(this);
             auto *layout=new QHBoxLayout(row);
             layout->setContentsMargins(0,0,0,0);
@@ -45,11 +71,16 @@ class PlaneChoices final : public QWidget {
             value->setObjectName("fairingPlaneCoordinate");
             value->setDecimals(8);
             value->setRange(-1e9,1e9);
-            value->setPrefix(QStringLiteral("%1 = ").arg(QStringLiteral("XYZ").at(planes[i].axis)));
+            value->setPrefix(p.axis==3 ? QStringLiteral("d = ") : QStringLiteral("%1 = ").arg(QStringLiteral("XYZ").at(p.axis)));
             value->setSuffix(QStringLiteral(" mm"));
             value->setKeyboardTracking(false);
             value->setValue(planes[i].coordinate);
             layout->addWidget(value,1);
+            auto *show=new QPushButton(QStringLiteral("Mostra"),row);
+            show->setAutoDefault(false);
+            show->setObjectName("showFairingPlane");
+            connect(show,&QPushButton::clicked,row,[this,i]{inspect(planes.at(i));});
+            layout->addWidget(show);
             auto *remove=new QPushButton(QStringLiteral("Rimuovi"),row);
             remove->setAutoDefault(false);
             remove->setObjectName("removeFairingPlane");
@@ -60,15 +91,27 @@ class PlaneChoices final : public QWidget {
                 changed();
             });
             connect(remove,&QPushButton::clicked,row,[this,i] {
+                if (i) planes[i-1].toNext=false;
                 planes.erase(planes.begin()+i);
                 reload();
                 changed();
             });
+            if (i+1<planes.size() && p.parallel(planes[i+1])) {
+                auto *link=new QCheckBox(QStringLiteral("Controlla la fascia fino al piano successivo"),this);
+                link->setObjectName("fairingContinuous");
+                link->setChecked(p.toNext);
+                link->setToolTip(QStringLiteral("Misura la variazione della curvatura in entrambe le direzioni sulla superficie compresa fra i due piani."));
+                rows->addWidget(link);
+                connect(link,&QCheckBox::toggled,link,[this,i](bool on) {
+                    planes.at(i).toNext=on;
+                    changed();
+                });
+            }
         }
     }
 public:
     std::function<void()> changed;
-    PlaneChoices(QWidget *parent,const Planes &p):QWidget(parent),planes(p),rows(new QVBoxLayout(this)) {
+    PlaneChoices(QWidget *parent,const Planes &p):QWidget(parent),planes(p),panel(parent),rows(new QVBoxLayout(this)) {
         rows->setContentsMargins(0,0,0,0);
         reload();
     }
@@ -84,15 +127,15 @@ public:
     Planes active() const {
         return fair->isChecked() && sections->isChecked()?planes:Planes{};
     }
-    QString append(int axis,double x) {
-        if (!std::isfinite(x) || std::abs(x)>1e9) return QStringLiteral("Quota fuori intervallo.");
+    QString append(Plane cut) {
+        if (!cut.valid()) return QStringLiteral("Piano non valido.");
         const bool present=std::any_of(planes.begin(),planes.end(),[&](auto p) {
-            return axis==p.axis && x==p.coordinate;
+            return cut.parallel(p) && cut.coordinate==p.coordinate;
         });
         if (!present) {
             if (planes.size()>=ForgeCad::Kernel::maxFairingPlanes)
                 return QStringLiteral("Sono già presenti sei piani. Rimuovi un piano nei parametri.");
-            planes.push_back({axis,x});
+            planes.push_back(cut);
             reload();
         }
         if (!fair->isChecked()) {
@@ -102,7 +145,8 @@ public:
         } else if (!sections->isChecked()) sections->setChecked(true);
         else if (!present) changed();
         return QStringLiteral("Piano attivo %1 = %2 mm. Puoi cambiare quota o rimuoverlo nei parametri.")
-            .arg(QStringLiteral("XYZ").at(axis)).arg(x,0,'g',10);
+            .arg(cut.axis==3 ? QStringLiteral("d") : QString(QStringLiteral("XYZ").at(cut.axis)))
+            .arg(cut.coordinate,0,'g',10);
     }
 };
 
@@ -145,7 +189,7 @@ static bool matchSurfaceDialog(QMainWindow *window, CadViewport *viewport, const
     setDisplayLengthUnit(viewport->lengthUnit(),&dialog);
     auto *form = dialog.createScrollableForm();
     auto *cuts=new PlaneChoices(&dialog,params.fairingPlanes);
-    addPreviewInspection(viewport,dialog,form,[cuts](int axis,double x) {return cuts->append(axis,x);});
+    addPreviewInspection(viewport,dialog,form,[cuts](auto plane) {return cuts->append(plane);});
     auto *help = new QLabel(QStringLiteral("Seleziona nella vista la superficie mobile e poi quella fissa. "
         "Se hanno un solo bordo comune, Match lo riconosce automaticamente."),&dialog);
     help->setWordWrap(true);
@@ -447,7 +491,7 @@ bool surfaceToolDialog(QMainWindow *window, CadViewport *viewport, const QString
     dialog.setMinimumWidth(mode == 2 ? 580 : 440);
     auto *form = dialog.createScrollableForm();
     auto *cuts=mode==2?new PlaneChoices(&dialog,definition.surfaceTool.fairingPlanes):nullptr;
-    if (cuts) addPreviewInspection(viewport,dialog,form,[cuts](int axis,double x) {return cuts->append(axis,x);});
+    if (cuts) addPreviewInspection(viewport,dialog,form,[cuts](auto plane) {return cuts->append(plane);});
     else addPreviewInspection(viewport,dialog,form);
     PreviewScope preview(viewport, dialog, form, replaced);
     auto *status = new FunctionMessage(&dialog);

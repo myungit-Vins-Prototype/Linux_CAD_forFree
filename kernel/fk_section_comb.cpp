@@ -4,7 +4,47 @@
 #include <algorithm>
 #include <cmath>
 
+#include <stdexcept>
+
 namespace ForgeCad::Kernel {
+bool FairingPlane::valid() const {
+    if (!std::isfinite(coordinate) || std::abs(coordinate)>1e9) return false;
+    if (axis>=0 && axis<3) return azimuth==0 && elevation==0;
+    return axis==3 && std::abs(azimuth)<=180 && std::abs(elevation)<=90;
+}
+
+Vec3 sectionNormal(const FairingPlane &plane) {
+    if (!plane.valid()) throw std::domain_error("Piano di sezione non valido.");
+    Vec3 n{};
+    if (plane.axis!=3) {
+        n[plane.axis]=1;
+        return n;
+    }
+    const auto sinDeg=[](double degrees) {
+        if (degrees==0 || std::abs(degrees)==180) return 0.;
+        return std::sin(kPi*degrees/180);
+    };
+    const auto cosDeg=[](double degrees) {
+        return std::abs(degrees)==90 ? 0. : std::cos(kPi*degrees/180);
+    };
+    const double r=cosDeg(plane.elevation);
+    return normalized(Vec3{r*cosDeg(plane.azimuth),r*sinDeg(plane.azimuth),sinDeg(plane.elevation)});
+}
+
+Frame3 sectionFrame(const FairingPlane &plane,const Box &bounds) {
+    const auto n=sectionNormal(plane);
+    auto origin=.5*(bounds.lo+bounds.hi);
+    Vec3 along{};
+    if (plane.axis!=3) {
+        origin[plane.axis]=plane.coordinate;
+        along[(plane.axis+1)%3]=1;
+    } else {
+        origin+=(plane.coordinate-dot(n,origin))*n;
+        along=std::abs(n.z())<.9 ? Vec3{0,0,1} : Vec3{1,0,0};
+    }
+    return Frame3(origin,n,along);
+}
+
 bool surfaceCurvature(const Surface &s, double u, double v, SurfaceCurvature &out) {
     out = {};
     try {

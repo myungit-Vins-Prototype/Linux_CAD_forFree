@@ -25,7 +25,7 @@ struct ShapeAnalysis {
 };
 // Opzioni di sola visualizzazione della lavorazione in costruzione.
 struct PreviewInspectionOptions {
-    enum class Lines { None, Principal, Combs, SectionX, SectionY, SectionZ, Joints };
+    enum class Lines { None, Principal, Combs, SectionX, SectionY, SectionZ, Joints, Oblique };
     bool zebra = false, through = false;
     float frequency = 12, angle = 0;
     Lines lines = Lines::None;
@@ -33,7 +33,8 @@ struct PreviewInspectionOptions {
     int sectionPercent = 50;
     SectionTracePtr reference;
     std::optional<double> sectionCoordinate; // mm mondo, altrimenti posizione relativa
-    bool section() const { return lines >= Lines::SectionX && lines <= Lines::SectionZ; }
+    double azimuth=0,elevation=0;
+    bool section() const { return (lines>=Lines::SectionX && lines<=Lines::SectionZ) || lines==Lines::Oblique; }
     double scale = 0;
     bool enabled() const { return zebra || lines != Lines::None; }
 };

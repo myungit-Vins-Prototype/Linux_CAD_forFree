@@ -1,5 +1,9 @@
 # Indice delle ottimizzazioni adattive di ForgeCAD
 
+## Piani obliqui e fasce · 01/01/2027
+
+[Controllo fra sezioni parallele](fasce-oblique.md). In Match e Poli la misura sul campo di curvatura è facoltativa. `fk_section_strip.cpp` seleziona le campate mobili, scarta quelle esterne per inviluppo delle proiezioni di Bézier e integra il gradiente con quadratura adattiva. `fk_plane_fairing.cpp` scarta i passi che peggiorano i singoli tagli, l’energia di una fascia o il suo picco campionato. Il costo della fascia è limitato a un milione di stazioni di quadratura per valutazione.
+
 ## Piani di sezione scelti in Analisi · 01/01/2027
 
 I [piani a quota fissa](piani-curvatura.md) di Match e Poli guidano la scelta delle finestre e del passo. `fk_plane_fairing.cpp` misura la sola faccia mobile rifilata prima e dopo ogni proposta ammissibile. `fk_section_comb.cpp` calcola il pettine condiviso con Analisi. Senza piani scelti si evita il costo delle intersezioni.

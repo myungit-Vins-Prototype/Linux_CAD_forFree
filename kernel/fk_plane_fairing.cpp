@@ -15,8 +15,7 @@ PlaneFairingReport PlaneControl::measure(FairingPlane plane,size_t index,bool co
     r.plane=plane;
     BooleanOptions options;
     options.threads=1;
-    Vec3 normal{};
-    normal[plane.axis]=1;
+    const Vec3 normal=sectionNormal(plane);
     PlaneFairingReport display;
     for (const auto &piece:bodySectionCurvesWithOrigins(cutters[index],sheet,options)) {
         cancellationPoint();
@@ -31,7 +30,7 @@ PlaneFairingReport PlaneControl::measure(FairingPlane plane,size_t index,bool co
                 cancellationPoint();
                 const auto p=piece.curve->point(t);
                 SectionTooth tooth;
-                if (std::abs(p[plane.axis]-plane.coordinate)>options.tolerance ||
+                if (std::abs(dot(normal,p)-plane.coordinate)>options.tolerance ||
                     !sectionTooth(*sheet.face(piece.secondFace).surface,p,normal,options.tolerance,tooth))
                     throw std::domain_error("Curvatura indeterminata sul piano di sezione.");
                 if (!path.empty()) {
@@ -65,7 +64,8 @@ PlaneFairingReport PlaneControl::measure(FairingPlane plane,size_t index,bool co
 }
 
 PlaneControl::PlaneControl(const Body &source,FaceId face,const BSplineSurfacePtr &surface,
-                           const FairingPlanes &planes,FairingReport &report,double tolerance) {
+                           const FairingPlanes &planes,FairingReport &report,double tolerance,
+                           const std::vector<bool> &fixed) {
     if (planes.size()>maxFairingPlanes) throw std::domain_error("Troppi piani di regolarizzazione.");
     stations.resize(planes.size());
     sheet=facesAsSheet(source,{face});
@@ -74,23 +74,28 @@ PlaneControl::PlaneControl(const Body &source,FaceId face,const BSplineSurfacePt
     if (source.face(face).surface!=surface)
         sheet=editSheetPoles(sheet,{},tolerance,nullptr,surface);
     const auto box=faceBox(sheet,sheet.faces().front());
-    for (auto plane:planes) {
-        const int axis=plane.axis;
-        if (axis<0 || axis>2 || !std::isfinite(plane.coordinate) || std::abs(plane.coordinate)>1e9)
-            throw std::domain_error("Piano di regolarizzazione non valido.");
+    strips.resize(planes.size());
+    for (size_t i=0;i<planes.size();++i) {
+        const auto plane=planes[i];
+        if (!plane.valid()) throw std::domain_error("Piano di regolarizzazione non valido.");
+        if (plane.toNext && (i+1==planes.size() || !plane.parallel(planes[i+1])))
+            throw std::domain_error("La fascia richiede un secondo piano parallelo.");
         for (const auto &r:report.planes)
-            if (r.plane.axis==axis && r.plane.coordinate==plane.coordinate)
+            if (r.plane.parallel(plane) && r.plane.coordinate==plane.coordinate)
                 throw std::domain_error("Piano di regolarizzazione duplicato.");
-        Vec3 normal{},along{},origin=.5*(box.lo+box.hi);
-        origin[axis]=plane.coordinate;
-        normal[axis]=1;
-        along[(axis+1)%3]=1;
-        cutters.push_back(makePlaneSheet(Frame3(origin,normal,along),2*std::max(1.,box.diagonal())));
+        cutters.push_back(makePlaneSheet(sectionFrame(plane,box),2*std::max(1.,box.diagonal())));
         auto r=measure(plane,cutters.size()-1,true);
         r.before=r.after;
         r.peakBefore=r.peakAfter;
         r.turnsBefore=r.turnsAfter;
         r.flipsBefore=r.flipsAfter;
+        if (plane.toNext) {
+            strips[i]=std::make_unique<SectionStrip>(sheet,*surface,fixed,plane,planes[i+1],tolerance);
+            const auto band=strips[i]->measure(*surface,&stations[i]);
+            r.cells=band.cells;
+            r.stripBefore=r.stripAfter=band.energy;
+            r.stripPeakBefore=r.stripPeakAfter=band.peak;
+        }
         report.planes.push_back(r);
     }
 }
@@ -126,6 +131,20 @@ bool PlaneControl::improves(const BSplineSurfacePtr &candidate,FairingReport &re
         base.peakAfter=trial.peakAfter;
         base.turnsAfter=trial.turnsAfter;
         base.flipsAfter=trial.flipsAfter;
+    }
+    for (size_t i=0;i<strips.size();++i) if (strips[i]) {
+        auto &base=report.planes[i];
+        StripMetric band;
+        try {
+            band=strips[i]->measure(*candidate);
+        } catch (const std::domain_error &) {
+            return false;
+        }
+        if (!base.cells || !band.cells || band.peak>base.stripPeakBefore || band.energy>base.stripBefore)
+            return false;
+        base.stripAfter=band.energy;
+        base.stripPeakAfter=band.peak;
+        if (base.stripBefore>0) gain+=(base.stripBefore-band.energy)/base.stripBefore;
     }
     if (!(gain>best)) return false;
     best=gain;

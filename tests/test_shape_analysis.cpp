@@ -101,7 +101,18 @@ static void testSectionComb() {
     options.sectionCoordinate = 3;
     section = analyzeSectionComb(object,options);
     require(section.report.join(' ').contains("0.25 mm⁻¹"), "small circle of radius 4 on sphere of radius 5");
+    options.lines=Lines::Oblique;
+    options.azimuth=45;
+    options.elevation=30;
+    section=analyzeSectionComb(object,options);
+    require(!section.grid.isEmpty() && section.report.join(' ').contains("0.25 mm⁻¹"), "oblique small circle");
+    for (const auto &vertex:section.grid) {
+        const auto &p=vertex.position;
+        require(std::abs(std::sqrt(.375)*(p.x()+p.y())+.5*p.z()-3)<1.e-5,"oblique plane equation");
+    }
     options.sectionCoordinate = 6;
+    require(analyzeSectionComb(object,options).lines.isEmpty(), "outside oblique section");
+    options.lines=Lines::SectionZ;
     require(analyzeSectionComb(object,options).lines.isEmpty(), "outside section");
 
     // x = u, y = v, z = (u-1/2)^3. Due estremi, un flesso.
