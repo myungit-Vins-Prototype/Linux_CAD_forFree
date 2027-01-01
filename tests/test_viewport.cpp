@@ -754,6 +754,7 @@ public:
 #include "test_loft_points.h"
 #include "test_surface_mapping.h"
 #include "test_boolean_box.h"
+#include "test_topology_selections.h"
 static void solidTrims() {
     using namespace ForgeCad;using namespace Kernel;
     DocumentState document;
@@ -8319,8 +8320,10 @@ static void solidTrims() {
             registerFeatureGenealogy(copy,1,{}, {root});
             const auto source = nearestEdge(*copy.forgeBody,{0,0,2},1e-8);
             const auto ref = edgeReference(*copy.forgeBody,source,{0,0,2});
-            require(ref.name.contains("op.f90092") && ref.name.contains(":copy.0"),
-                    "la copia identifica operando e fianco della sorgente");
+            const auto copyNames = elementNamesOf(*copy.forgeBody);
+            require(ref.name == elementName(*copy.forgeBody,EntityKind::Edge,source.index) &&
+                    copyNames->edges.at(source.index).back().find(":copy.0:op.f90092.") != std::string::npos,
+                    "la copia conserva il nome storico univoco e offre anche l'alias");
             ExtrusionObject pattern;
             pattern.feature = BodyFeature::Pattern;
             pattern.featureId = 90094;
@@ -8466,7 +8469,7 @@ static void solidTrims() {
         require(takeReferenceWarnings().isEmpty(), "nessun avviso con un solo pezzo sul punto");
         EdgePoint gap = ref;
         gap.x = 5;
-        require(resolveFaceReference(*geometry, gap, 1e-3, ReferenceState::Other).valid(), "riferimento ambiguo comunque risolto");
+        require(!resolveFaceReference(*geometry, gap, 1e-3, ReferenceState::Other).valid(), "riferimento ambiguo rifiutato");
         const QStringList warnings = takeReferenceWarnings();
         require(warnings.size() == 1 && warnings.at(0).contains(QStringLiteral("ambiguo")), "riferimento ambiguo segnalato");
 
@@ -8502,21 +8505,23 @@ static void solidTrims() {
         clearReferenceWarnings();
         require(resolveFaceReference(*geometry, ref, 1e-3, ReferenceState::Other, &report) == left
                 && report.method == TopologyResolutionMethod::Name && report.candidates == 2, "esito per nome, disambiguato dal punto");
-        require(resolveFaceReference(*geometry, gap, 1e-3, ReferenceState::Other, &report).valid()
+        require(!resolveFaceReference(*geometry, gap, 1e-3, ReferenceState::Other, &report).valid()
                 && report.method == TopologyResolutionMethod::Ambiguous && !report.warning.isEmpty(), "esito ambiguo con avviso");
         EdgePoint byId = ref; byId.name.clear();
         require(resolveFaceReference(*geometry, byId, 1e-3, ReferenceState::Same, &report) == left
                 && report.method == TopologyResolutionMethod::Identity, "risoluzione per ID distinta dalla geometria");
         EdgePoint byGeometry = ref; byGeometry.subshape = -1; byGeometry.name = QStringLiteral("nome non presente");
+        require(!resolveFaceReference(*geometry, byGeometry, 1e-3, ReferenceState::Other, &report).valid()
+                && report.method == TopologyResolutionMethod::Missing, "nome perso anche con punto esatto");
+        byGeometry.name.clear();
         require(resolveFaceReference(*geometry, byGeometry, 1e-3, ReferenceState::Other, &report) == left
-                && report.method == TopologyResolutionMethod::Geometry && report.warning.contains(QStringLiteral("non ritrovato")),
-                "ripiego geometrico con nome mancante");
+                && report.method == TopologyResolutionMethod::Geometry, "ripiego storico senza nome");
         byGeometry.x = byGeometry.y = byGeometry.z = 1e8;
         require(!resolveFaceReference(*geometry, byGeometry, 1e-3, ReferenceState::Other, &report).valid()
                 && report.method == TopologyResolutionMethod::Missing, "riferimento non risolto distinto dall'ambiguita'");
         require(takeReferenceWarnings().isEmpty(), "la diagnostica esplicita non altera gli avvisi del calcolo");
         EdgePoint corner; corner.x = corner.y = corner.z = 0;
-        require(resolveFaceReference(*view.extrusions_.at(0).forgeBody, corner, 1e-3, ReferenceState::Other, &report).valid()
+        require(!resolveFaceReference(*view.extrusions_.at(0).forgeBody, corner, 1e-3, ReferenceState::Other, &report).valid()
                 && report.method == TopologyResolutionMethod::Ambiguous && report.candidates == 3,
                 "anche il ripiego geometrico segnala piu' facce equivalenti");
         beginTopologyResolutionCapture();
@@ -20950,6 +20955,7 @@ int main(int argc, char **argv) {
             ViewportInteractionTest::savedLoftSurface(app.arguments().value(app.arguments().indexOf(QStringLiteral("--saved-loft-surface"))+1));
         else if (app.arguments().contains(QStringLiteral("--edge-loft"))) ViewportInteractionTest::edgeLoftWorkflow();
         else if (app.arguments().contains(QStringLiteral("--boolean-box-pick"))) ViewportInteractionTest::booleanBoxPicking();
+        else if (app.arguments().contains(QStringLiteral("--topology-selections"))) ViewportInteractionTest::topologySelections();
         else if (app.arguments().contains(QStringLiteral("--solid-trim"))) ViewportInteractionTest::solidTrims();
         else if (app.arguments().contains(QStringLiteral("--surface-mapping"))) ViewportInteractionTest::mappingAndFillTools();
         else if (app.arguments().contains(QStringLiteral("--loft-points")))

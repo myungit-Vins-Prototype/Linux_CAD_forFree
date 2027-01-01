@@ -42,6 +42,7 @@ struct Entry {
     std::shared_ptr<const Placement> placement;
     bool registered = false;
     bool resolvedSnapshot = false;
+    int index = -1;
     quint64 featureId = 0; // zero: registrazione provvisoria di un'anteprima
     std::shared_ptr<const BodyHistory> declared;
     std::shared_ptr<const DeclaredAliases> declaredLabels;
@@ -562,6 +563,8 @@ void registerResolvedHistory(const ExtrusionObject &body, const QVector<Extrusio
     auto entry = std::make_shared<Entry>();
     entry->body = body.forgeBody;
     entry->registered = entry->cachedGeometry = entry->resolvedSnapshot = true;
+    for (int i = 0; i < bodies.size(); ++i)
+        if (bodies.at(i).featureId == body.featureId) { entry->index = i; break; }
     entry->featureId = body.featureId;
     entry->tag = "f" + std::to_string(body.featureId);
     entry->history = entry->declared = snapshot.history;
@@ -593,6 +596,7 @@ void registerFeatureGenealogy(const ExtrusionObject &body, int index, const QVec
     auto entry = std::make_shared<Entry>();
     entry->body = body.forgeBody;
     entry->registered = true;
+    entry->index = index;
     entry->featureId = body.featureId;
     entry->cachedGeometry = body.cachedGeometry;
     for (int operand : featureGenealogyOperandIndices(body, index, bodies)) {
@@ -662,6 +666,59 @@ static std::shared_ptr<const ElementNames> legacyNames(const Body &body, const E
     return std::make_shared<const ElementNames>(propagateNames(body, *entry.history,
         std::vector<const ElementNames *>(std::size_t(entry.history->operandCount()), nullptr), entry.tag,
         labels.empty() ? nullptr : &labels, entry.declaredLabels ? &entry.declaredLabels->faces : nullptr));
+}
+
+// I primi documenti usavano i<indice> prima di assegnare l'ID di
+// lavorazione e F<indice> per gli appoggi ancora senza ruolo semantico.
+// Risaliamo solo lungo la genealogia delle facce. Chi usa questi nomi
+// deve verificare anche la presa geometrica sulla topologia risultante.
+std::vector<int> historicalSupportFaces(const Body &body, const QString &role) {
+    const auto sep = role.indexOf(u':');
+    if (sep < 2 || (role.front() != u'i' && role.front() != u'f')) return {};
+    bool ok = false;
+    const auto owner = role.mid(1, sep-1).toULongLong(&ok);
+    if (!ok) return {};
+    const auto label = role.mid(sep+1);
+    const bool numbered = label.startsWith(u'F');
+    const int number = numbered ? label.mid(1).toInt(&ok) : -1;
+    if (!ok || (numbered && number < 0)) return {};
+    std::map<const Body *,std::vector<int>> visited;
+    const auto visit = [&](const auto &self, const Body &current) -> const std::vector<int> & {
+        auto [it, fresh] = visited.try_emplace(&current);
+        auto &ids = it->second;
+        if (!fresh) return ids;
+        const auto entry = computed(current);
+        if (!entry || !entry->names) return ids;
+        const bool atOrigin = role.front() == u'i'
+            ? entry->index >= 0 && quint64(entry->index) == owner
+            : owner && entry->featureId == owner;
+        if (atOrigin) {
+            if (numbered) {
+                if (current.contains(FaceId(number))) ids.push_back(number);
+            } else {
+                ids = entry->names->find(EntityKind::Face,entry->tag + ":" + label.toStdString());
+            }
+            return ids;
+        }
+        if (!entry->history) return ids;
+        for (int op = 0; op < entry->operandInfo.size(); ++op) {
+            const auto parent = entry->operandInfo.at(op).body.lock();
+            if (!parent) continue;
+            const auto &sources = self(self,*parent);
+            if (sources.empty()) continue;
+            for (auto face : current.faces()) {
+                for (const auto &link : entry->history->origins(EntityKind::Face,face.index)) {
+                    if (link.operand == op && link.kind == EntityKind::Face && link.relation != HistoryRelation::Generated &&
+                        std::find(sources.begin(),sources.end(),link.index) != sources.end())
+                        ids.push_back(face.index);
+                }
+            }
+        }
+        std::sort(ids.begin(),ids.end());
+        ids.erase(std::unique(ids.begin(),ids.end()),ids.end());
+        return ids;
+    };
+    return visit(visit,body);
 }
 
 std::shared_ptr<const ElementNames> legacyDrawingElementNames(const Body &body) {

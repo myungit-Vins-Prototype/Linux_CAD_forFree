@@ -194,7 +194,7 @@ bool resolveForgeBody(const Body &body, int kind, const EdgePoint &reference, Re
         TopologyReferenceResolution resolution;
         const VertexId vertex = resolveVertexReference(body, reference, std::numeric_limits<double>::max(), ReferenceState::Same, &resolution);
         if (!topologyNameResolved(reference, topology, resolution, error)) return false;
-        if (!vertex.valid()) return setError(error, QStringLiteral("il corpo non ha vertici")), false;
+        if (!vertex.valid()) return setError(error, resolution.warning), false;
         r.point = body.vertex(vertex).point;
         r.hasPoint = true;
         return true;
@@ -274,7 +274,7 @@ bool resolveForgeBody(const Body &body, int kind, const EdgePoint &reference, Re
                         .arg(reference.name));
         return false;
     }
-    if (!best.valid()) return setError(error, QStringLiteral("il punto non sta piu' su una faccia del corpo")), false;
+    if (!best.valid()) return setError(error, resolution.warning), false;
     r.face = best.index;
     const Face &face = body.face(best);
     const Surface &surface = *face.surface;

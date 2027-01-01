@@ -263,6 +263,12 @@ void buildGeometry(ExtrusionObject &body, int index, const QVector<SketchObject>
     try { buildGeometryImpl(body, index, sketches, bodies); }
     catch (...) { endTopologyResolutionCapture(bodies); throw; }
     body.referenceResolutions = endTopologyResolutionCapture(bodies);
+    if (!body.error.isEmpty() && !body.name.isEmpty() &&
+        std::any_of(body.referenceResolutions.cbegin(),body.referenceResolutions.cend(),[](const auto &resolution) {
+            return resolution.method == TopologyResolutionMethod::Missing ||
+                   resolution.method == TopologyResolutionMethod::Ambiguous;
+        }))
+        body.error = QStringLiteral("Verificare «%1». %2").arg(body.name,body.error);
     if (!body.error.isEmpty() && body.buildDiagnostic.paths.isEmpty()) {
         auto context = featureDiagnosticContext(body, sketches, bodies);
         if (!body.buildDiagnostic.context.isEmpty())

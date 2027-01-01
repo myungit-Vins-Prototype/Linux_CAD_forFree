@@ -798,8 +798,8 @@ static void compactTopologyAliasHistoryTest() {
             && resolution.method == TopologyResolutionMethod::Ambiguous, "nessuna faccia con l'alias contiene il punto");
     auto ordinary = point;
     ordinary.name = QStringLiteral("f9782:H000000000000000z");
-    require(resolve(*shared, EntityKind::Face, ordinary, ReferenceState::Same, resolution) == ordinary.subshape
-            && resolution.method == TopologyResolutionMethod::Identity, "una sequenza non esadecimale mantiene la risoluzione ordinaria");
+    require(resolve(*shared, EntityKind::Face, ordinary, ReferenceState::Same, resolution) < 0
+            && resolution.method == TopologyResolutionMethod::Missing, "un falso digest non autorizza il recupero per indice");
 
     ExtrusionObject root;
     root.feature = BodyFeature::Primitive;

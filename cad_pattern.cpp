@@ -103,11 +103,43 @@ static ForgeBody moved(const ForgeBody &base,const Transform3 &transform, int oc
     registerDeclaredHistory(result,{base},std::move(history),std::move(labels));
     return result;
 }
+// Nell'unione di istanze disgiunte la booleana può dichiarare solo le
+// facce. Prima di ricondurre la storia alla base comune, conserva anche
+// l'operando degli spigoli che riusano proprio la stessa curva e lo stesso
+// intervallo. Una curva condivisa da più tratti non prova la provenienza.
+ForgeBody uniteInstances(const ForgeBody &first, const ForgeBody &second) {
+    BodyHistory history;
+    auto result = Kernel::booleanOperation(*first,*second,Kernel::BooleanOperation::Unite,{},&history);
+    std::map<const Curve<3> *,HistoryLink> source;
+    const ForgeBody operands[]{first,second};
+    for (int i = 0; i < 2; ++i) {
+        for (auto id : operands[i]->edges()) {
+            const auto &edge = operands[i]->edge(id);
+            const auto inserted = source.emplace(edge.curve.get(),HistoryLink{i,EntityKind::Edge,id.index,HistoryRelation::Same});
+            if (!inserted.second) inserted.first->second.operand = -1;
+        }
+    }
+    for (auto id : result.edges()) {
+        if (history.isDeclared(EntityKind::Edge,id.index)) continue;
+        const auto &edge = result.edge(id);
+        const auto found = source.find(edge.curve.get());
+        if (found == source.end() || found->second.operand < 0) continue;
+        const auto &from = found->second;
+        const auto &original = operands[from.operand]->edge(EdgeId(from.index));
+        if (edge.range.lo == original.range.lo && edge.range.hi == original.range.hi)
+            history.declareOrigins(EntityKind::Edge,id.index,{from});
+    }
+    const auto body = Kernel::publishBody(std::move(result));
+    registerDeclaredHistory(body,{first,second},std::move(history));
+    return body;
+}
+
+
 // Unione a coppie (albero bilanciato): le booleane restano tra corpi piccoli.
 ForgeBody uniteAll(std::vector<ForgeBody> bodies) {
     while (bodies.size() > 1) {
         std::vector<ForgeBody> next;
-        for (std::size_t k = 0; k + 1 < bodies.size(); k += 2) next.push_back(forgeBooleanWithHistory(bodies[k],bodies[k+1],Kernel::BooleanOperation::Unite));
+        for (std::size_t k = 0; k + 1 < bodies.size(); k += 2) next.push_back(uniteInstances(bodies[k],bodies[k+1]));
         if (bodies.size() % 2) next.push_back(std::move(bodies.back()));
         bodies = std::move(next);
     }

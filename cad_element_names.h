@@ -80,6 +80,8 @@ struct GenealogyOperand {
     std::weak_ptr<const Kernel::Body> body;
 };
 QVector<GenealogyOperand> genealogyOperandsOf(const Kernel::Body &body);
+// Appoggi storici iN:ruolo o fN:Fk e discendenti dichiarati non generati.
+std::vector<int> historicalSupportFaces(const Kernel::Body &body, const QString &role);
 QString entityEvolutionText(const Kernel::Body &body, Kernel::EntityKind kind, int index);
 QString featureEvolutionText(const Kernel::Body &body);
 

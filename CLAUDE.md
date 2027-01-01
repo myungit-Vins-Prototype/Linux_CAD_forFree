@@ -86,7 +86,9 @@ ctest --test-dir forgecad-release --output-on-failure
 
 ## Interventi recenti
 
-01/01 [Verifica indipendente](docs/verifica-indipendente-01.md). Raccordi, nomi, massa, pannelli e quote. 7/7 NURBS, 219 31/62/66, 0 errori. 37 nominali OK, 9/180 a ±3% invariati. CSV 47→35 su 138 ed 8→5 su 51, un rifiuto. ASan Quantize 26/26. Ciotola 43 senza cache, 0 dopo salvataggio su copia. Quantize su calotte toroidali 116144→16160 coppie UV per passaggio. ASan NURBS 7/7. Test coperchi corretto con verifica della presa, test invariato. Tempi di interferenze, filetti e spessore nel rapporto. Release 339 CTest + OpenGL X11 OK, mappa OK. CI sul push. Prima dei push kernel compilare tutto ed eseguire CTest completo, PRT e varianti.
+01/01 [Riferimenti](docs/riferimenti-profilo.md). Nomi persi e parità bloccanti, alias per operando/copia, test in memoria. 12/12 persi, 0 sostituzioni su 648. Piastra R9 perde il bordo consumato da R6. 36/37 OK, ±3% 10→14, CSV 35→49 e 5→14. 340CT + GL OK.
+
+01/01 [Verifica indipendente](docs/verifica-indipendente-01.md). Base e799702, 7/7 NURBS, 219 31/62/66, 37 nominali OK, 9/180 a ±3%. CSV 47→35 su 138 e 8→5 su 51. ASan Quantize 26/26, NURBS 7/7. Ciotola 43 senza cache, 0 dopo salvataggio su copia. Release 339 CTest + OpenGL X11 OK, CI verde. Prima dei push kernel compilare tutto ed eseguire CTest completo, PRT e varianti.
 
 01/01 [Analisi](docs/analisi-superfici.md) [Match](docs/match-surface.md) [sezioni](docs/ondulazioni.md) [G3](docs/match-g3.md) [κ](docs/guida-curvatura.md) [piani](docs/piani-curvatura.md) Offset 18 G0. [Fasce](docs/fasce-oblique.md) [Massimi](docs/massimi-sezioni.md) [Flessi](docs/flessi.md) G3×5 35±=.
 
