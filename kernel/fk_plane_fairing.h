@@ -5,6 +5,9 @@ namespace ForgeCad::Kernel::detail {
 // Ogni prova riparte dalla stessa faccia rifilata e dagli stessi piani mondo.
 class PlaneControl {
     Body sheet;
+    BSplineSurfacePtr initial;
+    std::vector<SectionSpan> spans;
+    bool supportOnly=false;
     std::vector<Body> cutters;
     std::vector<std::vector<Vec2>> stations;
     std::vector<PlaneFairingReport> preview;

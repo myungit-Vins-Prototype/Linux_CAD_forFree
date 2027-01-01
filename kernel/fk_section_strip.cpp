@@ -150,9 +150,18 @@ struct Integrator {
 
 SectionStrip::SectionStrip(const Body &sheet,const BSplineSurface &s,const std::vector<bool> &fixed,
                            FairingPlane first,FairingPlane last,double tolerance)
-    : normal(sectionNormal(first)),range{std::min(first.coordinate,last.coordinate),std::max(first.coordinate,last.coordinate)} {
+    : SectionStrip(movableSpans(sheet,s,fixed,tolerance),first,last) {}
+
+SectionStrip::SectionStrip(const std::vector<SectionSpan> &spans,FairingPlane first,FairingPlane last)
+    : normal(sectionNormal(first)),range{std::min(first.coordinate,last.coordinate),std::max(first.coordinate,last.coordinate)},
+      active(spans) {
     if (!first.parallel(last) || !last.valid() || !(range.length()>linearResolution()))
         throw std::domain_error("Scegliere due piani paralleli distinti per la fascia.");
+}
+
+std::vector<SectionSpan> movableSpans(const Body &sheet,const BSplineSurface &s,
+                                       const std::vector<bool> &fixed,double tolerance) {
+    std::vector<SectionSpan> active;
     const auto &u=s.uKnots(),&v=s.vKnots();
     FaceParameterClassifier inside(sheet,sheet.faces().front(),tolerance);
     size_t index=0;
@@ -166,10 +175,11 @@ SectionStrip::SectionStrip(const Body &sheet,const BSplineSurface &s,const std::
                 for (int l=j-s.vDegree();l<=j;++l)
                     if (!fixed[k*s.vPoleCount()+l]) {free=true;break;}
             if (free && inside.classify({.5*(u[i]+u[i+1]),.5*(v[j]+v[j+1])})==PointLocation::Inside)
-                active.push_back(index);
+                active.push_back({i,j,index});
             ++index;
         }
     }
+    return active;
 }
 
 StripMetric SectionStrip::measure(const BSplineSurface &s,std::vector<Vec2> *stations) const {
@@ -178,7 +188,7 @@ StripMetric SectionStrip::measure(const BSplineSurface &s,std::vector<Vec2> *sta
     Integrator integral{s,normal,range};
     for (auto index:active) {
         cancellationPoint();
-        const auto &patch=patches->at(index);
+        const auto &patch=patches->at(index.patch);
         Cell cell{patch.uDomain(),patch.vDomain(),patch.uPoleCount(),patch.vPoleCount(),{}};
         cell.net.reserve(cell.nu*cell.nv);
         for (int i=0;i<cell.nu;++i) for (int j=0;j<cell.nv;++j) {

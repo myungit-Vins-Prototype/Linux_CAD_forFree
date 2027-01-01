@@ -582,8 +582,11 @@ FK_TEST(ObliqueStripFairingProtectsBoundaryRows) {
     FK_CHECK(report.planes.size()==2 && report.moved>0 && report.shift<=.0020000001);
     const auto &band=report.planes.front();
     FK_CHECK(band.cells>0 && band.stripBefore>band.stripAfter && band.stripPeakBefore>=band.stripPeakAfter);
+    FK_CHECK(band.stripMaximumBefore.complete && band.stripMaximumAfter.complete &&
+             band.stripMaximumAfter.nonIncreasing);
     FK_CHECK(report.planes.back().cells==0);
     for (const auto &p:report.planes) {
+        FK_CHECK(p.cutMaximumBefore.complete && p.cutMaximumAfter.complete && p.cutMaximumAfter.nonIncreasing);
         FK_CHECK(p.pieces==1 && p.after<=p.before && p.peakAfter<=p.peakBefore);
         FK_CHECK(p.turnsAfter<=p.turnsBefore && p.flipsAfter<=p.flipsBefore);
     }
@@ -625,4 +628,70 @@ FK_TEST(SectionStripDetectsInteriorRipple) {
     FK_CHECK(strip.measure(*flat).energy==0.);
     const auto m=strip.measure(s);
     FK_CHECK(m.energy>0 && m.peak>0);
+}
+
+namespace {
+// S=(u,v,A(u-a)²). Il massimo 2A è a metà fra due stazioni,
+// la curvatura nelle stazioni può diminuire mentre il picco aumenta.
+BSplineSurface peakParabola(double a,double amplitude) {
+    std::vector<Vec3> poles;
+    for (double z:{a*a,a*a-a,(1-a)*(1-a)}) {
+        const double x=poles.size()/4.;
+        for (int j=0;j<2;++j) poles.push_back({x,double(j),amplitude*z});
+    }
+    return BSplineSurface(2,1,{0,0,0,1,1,1},{0,0,1,1},3,2,poles);
+}
+} // namespace
+
+FK_TEST(SectionPeakRejectsIncreasingMaximumBetweenSamples) {
+    const double center=.5025;
+    const auto a=peakParabola(center,150),b=peakParabola(center,500);
+    double first=0,second=0;
+    for (int j=0;j<=200;++j) {
+        double d=j/200.-center;
+        first=std::max(first,300/std::pow(1+90000*d*d,1.5));
+        second=std::max(second,1000/std::pow(1+1000000*d*d,1.5));
+    }
+    FK_CHECK(second<first);
+    const auto spans=detail::supportSpans(a);
+    for (Interval cut: {Interval{.4,.4},Interval{.321,.326}}) {
+        auto before=detail::sectionPeak(a,spans,{0,1,0},cut);
+        auto after=detail::sectionPeak(b,spans,{0,1,0},cut,&a,before.lower);
+        FK_CHECK(before.complete && before.lower<=300 && before.upper>=300 && before.upper-before.lower<.004);
+        FK_CHECK(after.complete && after.lower<=1000 && after.upper>=1000 && !after.nonIncreasing);
+        FK_CHECK(after.lower>before.upper);
+        auto smooth=detail::sectionPeak(a,spans,{0,1,0},cut,&b,after.lower);
+        FK_CHECK(smooth.complete && smooth.nonIncreasing);
+    }
+}
+
+FK_TEST(SectionPeakInsideStripAndSingularity) {
+    // κ al centro della fascia è 4, alle due quote estreme è nulla.
+    std::vector<Vec3> poles;
+    for (int i=0;i<3;++i) for (int j=0;j<3;++j)
+        poles.push_back({i*.5,j*.5,j==1 ? (i==1?-1.:1.):0.});
+    BSplineSurface s(2,2,{0,0,0,1,1,1},{0,0,0,1,1,1},3,3,poles);
+    auto spans=detail::supportSpans(s);
+    auto peak=detail::sectionPeak(s,spans,{0,1,0},{.1,.9});
+    FK_CHECK(peak.complete && peak.lower<=4 && peak.upper>=4 && peak.lower>3.9999);
+    const auto plane=peakParabola(.5,0);
+    FK_CHECK(!detail::sectionPeak(plane,detail::supportSpans(plane),{0,0,1},{0,0}).complete);
+}
+
+FK_TEST(SectionPeakRationalTransformedSupport) {
+    // Quarto di ellisse con semiassi 2 e 1. Massimo di curvatura 2.
+    std::vector<Vec3> poles;
+    std::vector<double> weights;
+    for (int i=0;i<3;++i) for (int j=0;j<2;++j) {
+        poles.push_back({i==2?0.:2.,i==0?0.:1.,double(j)});
+        weights.push_back(i==1?std::sqrt(.5):1.);
+    }
+    auto s=std::make_shared<const BSplineSurface>(2,1,std::vector<double>{0,0,0,1,1,1},
+                                                 std::vector<double>{0,0,1,1},3,2,poles,weights);
+    auto placement=Transform3::translation({1000,-100,50})*Transform3::rotation({},{1,0,0},.63);
+    BSplineSurface placed(s,placement);
+    const auto n=placement.applyToVector({0,0,1});
+    auto d=dot(placement.applyToPoint({0,0,.4}),n);
+    auto peak=detail::sectionPeak(placed,detail::supportSpans(placed),n,{d,d});
+    FK_CHECK(peak.complete && peak.lower<=2 && peak.upper>=2 && peak.upper-peak.lower<.00003);
 }

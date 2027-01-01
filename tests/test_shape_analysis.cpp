@@ -127,6 +127,13 @@ static void testSectionComb() {
     section = analyzeSectionComb(object,options);
     const auto changes = section.report.join(' ');
     require(changes.contains("Estremi interni 2") && changes.contains("Cambi di segno 1"), "inflection and curvature extrema");
+    require(!changes.contains("supporto NURBS"), "optional section peak off");
+    options.verifySectionPeak=true;
+    const auto verified=analyzeSectionComb(object,options);
+    const auto peak=verified.report.join(' ');
+    require(peak.contains("massimo |κ| sul supporto NURBS senza rifili · [") &&
+            verified.grid.size()==section.grid.size(),"NURBS peak enclosure independent from display teeth");
+    options.verifySectionPeak=false;
     object.forgeBody = std::make_shared<Body>(analysisSheet(wave,true));
     options.lines = Lines::SectionX;
     section = analyzeSectionComb(object,options);

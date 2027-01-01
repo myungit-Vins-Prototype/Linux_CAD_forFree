@@ -1,5 +1,9 @@
 # Indice delle ottimizzazioni adattive di ForgeCAD
 
+## Massimi di curvatura · 01/01/2027
+
+[Controllo tra campioni](massimi-sezioni.md). `fk_section_peak.cpp` suddivide le campate di Bézier in coordinate omogenee. Scarta celle per proiezione e condizioni necessarie di massimo. In regolarizzazione il confronto segue i filtri campionati e può escludere un passo incerto. In anteprima la misura sul supporto NURBS è facoltativa. Il budget è di 24.000 celle visitate per misura, oltre alla selezione delle campate.
+
 ## Piani obliqui e fasce · 01/01/2027
 
 [Controllo fra sezioni parallele](fasce-oblique.md). In Match e Poli la misura sul campo di curvatura è facoltativa. `fk_section_strip.cpp` seleziona le campate mobili, scarta quelle esterne per inviluppo delle proiezioni di Bézier e integra il gradiente con quadratura adattiva. `fk_plane_fairing.cpp` scarta i passi che peggiorano i singoli tagli, l’energia di una fascia o il suo picco campionato. Il costo della fascia è limitato a un milione di stazioni di quadratura per valutazione.

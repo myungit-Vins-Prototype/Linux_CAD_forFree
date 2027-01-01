@@ -1,4 +1,6 @@
 #include "cad_surface_tools.h"
+#include "cad_section_peak.h"
+#include "fk_section_comb.h"
 #include "cad_solid_trim.h"
 #include "cad_surface_mapping.h"
 #include "cad_datum.h"
@@ -24,26 +26,52 @@
 #include <cmath>
 #include <stdexcept>
 namespace ForgeCad {
-static QString sectionNotice(const Kernel::FairingReport &r) {
+static QString sectionNotice(const Kernel::FairingReport &r,const Kernel::Surface *beforeMatch=nullptr) {
+    // Se il bordo G3 blocca tutte le file, il solo Match può aver
+    // introdotto un picco. Confrontare i due supporti interi senza
+    // attribuire la variazione alla regolarizzazione.
+    const auto *source=dynamic_cast<const Kernel::BSplineSurface *>(beforeMatch);
+    std::vector<Kernel::detail::SectionSpan> original;
+    if (source && !r.planes.empty() && r.planes.front().supportOnly)
+        original=Kernel::detail::supportSpans(*source);
     QString message;
-    if (!r.moved) message=QStringLiteral(" · sezioni invariate entro i vincoli");
+    if (!r.moved) message=QStringLiteral(" · nessuno spostamento aggiuntivo dalla regolarizzazione");
     else message=QStringLiteral(" · %1 poli regolarizzati · massimo %2 mm · %3 sezioni · energia di variazione di κ −%4% · estremi %5→%6 · cambi di segno %7→%8")
         .arg(r.moved).arg(r.shift,0,'g',5).arg(r.sections).arg(100*(1-r.after/r.before),0,'g',3)
         .arg(r.turnsBefore).arg(r.turnsAfter).arg(r.flipsBefore).arg(r.flipsAfter);
-    for (const auto &cut:r.planes) {
+    const auto maximum=[&](const Kernel::PeakBounds &a,const Kernel::PeakBounds &b,bool support,
+                           const Kernel::FairingPlane &plane,double end) {
+        message+=support ? QStringLiteral("\nMassimo |κ| sul supporto NURBS senza rifili · ")
+                         : QStringLiteral("\nMassimo |κ| sulle campate mobili · ");
+        if (support && source && !original.empty()) {
+            const auto peak=Kernel::detail::sectionPeak(*source,original,Kernel::sectionNormal(plane),
+                {std::min(plane.coordinate,end),std::max(plane.coordinate,end)});
+            message+=QStringLiteral("prima del Match %1 → dopo %2").arg(sectionPeakText(peak),sectionPeakText(a));
+            if (peak.complete && a.complete && a.lower>peak.upper)
+                message+=QStringLiteral(" · aumento sulla faccia mobile");
+            return;
+        }
+        if (beforeMatch) message+=QStringLiteral("dopo Match %1").arg(sectionPeakText(a));
+        else message+=sectionPeakText(a);
+        if (r.moved && a.complete && !support) message+=QStringLiteral(" → ")+sectionPeakText(b);
+    };
+    for (size_t i=0;i<r.planes.size();++i) {
+        const auto &cut=r.planes[i];
         const auto label=cut.plane.axis==3 ?
             QStringLiteral("Obliquo %1° / %2° · d").arg(cut.plane.azimuth).arg(cut.plane.elevation) :
             QString(QStringLiteral("XYZ").at(cut.plane.axis));
-        message+=QStringLiteral("\n%1 = %2 mm · energia %3 → %4 mm⁻³ · |κ| max %5 → %6 mm⁻¹ · estremi %7→%8 · cambi di segno %9→%10")
+        message+=QStringLiteral("\n%1 = %2 mm · energia %3 → %4 mm⁻³ · picco campionato |κ| %5 → %6 mm⁻¹ · estremi %7→%8 · cambi di segno %9→%10")
             .arg(label).arg(cut.plane.coordinate,0,'g',10)
             .arg(cut.before,0,'g',6).arg(cut.after,0,'g',6)
             .arg(cut.peakBefore,0,'g',6).arg(cut.peakAfter,0,'g',6)
             .arg(cut.turnsBefore).arg(cut.turnsAfter).arg(cut.flipsBefore).arg(cut.flipsAfter);
+        maximum(cut.cutMaximumBefore,cut.cutMaximumAfter,cut.supportOnly,cut.plane,cut.plane.coordinate);
         if (cut.plane.toNext) {
             if (!cut.cells) message+=QStringLiteral("\nFascia senza campate modificabili misurate.");
-            else message+=QStringLiteral("\nFascia fino al taglio successivo · energia %1 → %2 mm⁻² · picco |κ| %3 → %4 mm⁻¹")
+            else message+=QStringLiteral("\nFascia fino al taglio successivo · energia %1 → %2 mm⁻² · picco campionato |κ| %3 → %4 mm⁻¹")
                 .arg(cut.stripBefore,0,'g',6).arg(cut.stripAfter,0,'g',6)
                 .arg(cut.stripPeakBefore,0,'g',6).arg(cut.stripPeakAfter,0,'g',6);
+            maximum(cut.stripMaximumBefore,cut.stripMaximumAfter,cut.supportOnly,cut.plane,r.planes.at(i+1).plane.coordinate);
         }
     }
     return message;
@@ -201,7 +229,7 @@ void buildSurfaceTool(ExtrusionObject &body, int index, const QVector<SketchObje
             if (p.matchOrder>=1) body.notice += QStringLiteral(" · normali %1°").arg(report.angle,0,'g',4);
             if (p.matchOrder>=2) body.notice += QStringLiteral(" · curvatura %1 mm⁻¹").arg(report.curvature,0,'g',4);
             if (p.matchOrder==3) body.notice += QStringLiteral(" · Δ(dκ/ds) %1 mm⁻²").arg(report.rate,0,'g',4);
-            if (p.regularize && p.sectionFairing) body.notice += sectionNotice(report.fair);
+            if (p.regularize && p.sectionFairing) body.notice += sectionNotice(report.fair,source->face(moving.face).surface.get());
             else if (p.regularize) body.notice += report.fair.moved
                 ? QStringLiteral(" · %1 poli regolarizzati · energia della rete −%2%")
                     .arg(report.fair.moved).arg(100*(1-report.fair.after/report.fair.before),0,'g',3)

@@ -34,6 +34,7 @@ struct PreviewInspectionOptions {
     SectionTracePtr reference;
     std::optional<double> sectionCoordinate; // mm mondo, altrimenti posizione relativa
     double azimuth=0,elevation=0;
+    bool verifySectionPeak=false;
     bool section() const { return (lines>=Lines::SectionX && lines<=Lines::SectionZ) || lines==Lines::Oblique; }
     double scale = 0;
     bool enabled() const { return zebra || lines != Lines::None; }

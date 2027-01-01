@@ -74,6 +74,14 @@ PlaneControl::PlaneControl(const Body &source,FaceId face,const BSplineSurfacePt
     if (source.face(face).surface!=surface)
         sheet=editSheetPoles(sheet,{},tolerance,nullptr,surface);
     const auto box=faceBox(sheet,sheet.faces().front());
+    initial=surface;
+    spans=movableSpans(sheet,*surface,fixed,tolerance);
+    supportOnly=spans.empty();
+    if (supportOnly) {
+        // Nessun polo libero. La misura resta disponibile come dato
+        // sul supporto rettangolare, dichiaratamente anche fuori rifilo.
+        spans=supportSpans(*surface);
+    }
     strips.resize(planes.size());
     for (size_t i=0;i<planes.size();++i) {
         const auto plane=planes[i];
@@ -89,8 +97,16 @@ PlaneControl::PlaneControl(const Body &source,FaceId face,const BSplineSurfacePt
         r.peakBefore=r.peakAfter;
         r.turnsBefore=r.turnsAfter;
         r.flipsBefore=r.flipsAfter;
+        r.supportOnly=supportOnly;
+        const auto normal=sectionNormal(plane);
+        const double d=plane.coordinate;
+        r.cutMaximumBefore=r.cutMaximumAfter=sectionPeak(*surface,spans,normal,{d,d});
         if (plane.toNext) {
-            strips[i]=std::make_unique<SectionStrip>(sheet,*surface,fixed,plane,planes[i+1],tolerance);
+            const double e=planes[i+1].coordinate;
+            r.stripMaximumBefore=r.stripMaximumAfter=sectionPeak(*surface,spans,normal,{std::min(d,e),std::max(d,e)});
+        }
+        if (plane.toNext && !supportOnly) {
+            strips[i]=std::make_unique<SectionStrip>(spans,plane,planes[i+1]);
             const auto band=strips[i]->measure(*surface,&stations[i]);
             r.cells=band.cells;
             r.stripBefore=r.stripAfter=band.energy;
@@ -114,6 +130,7 @@ bool PlaneControl::target(bool reverse,Interval along,Interval across,double &q,
 }
 
 bool PlaneControl::improves(const BSplineSurfacePtr &candidate,FairingReport &report) {
+    if (supportOnly) return false;
     sheet.face(sheet.faces().front()).surface=candidate;
     double gain=0;
     for (size_t i=0;i<cutters.size();++i) {
@@ -147,6 +164,23 @@ bool PlaneControl::improves(const BSplineSurfacePtr &candidate,FairingReport &re
         if (base.stripBefore>0) gain+=(base.stripBefore-band.energy)/base.stripBefore;
     }
     if (!(gain>best)) return false;
+    // La quadratura e i pettini restano filtri economici. Verificare
+    // il massimo continuo solo per i passi che possono essere scelti.
+    for (size_t i=0;i<report.planes.size();++i) {
+        auto &r=report.planes[i];
+        const auto n=sectionNormal(r.plane);
+        const double d=r.plane.coordinate;
+        const auto check=[&](Interval range,const PeakBounds &before,PeakBounds &after) {
+            if (!before.complete) return false;
+            after=sectionPeak(*candidate,spans,n,range,initial.get(),before.lower);
+            return after.complete && after.nonIncreasing;
+        };
+        if (!check({d,d},r.cutMaximumBefore,r.cutMaximumAfter)) return false;
+        if (r.plane.toNext) {
+            const double e=report.planes[i+1].plane.coordinate;
+            if (!check({std::min(d,e),std::max(d,e)},r.stripMaximumBefore,r.stripMaximumAfter)) return false;
+        }
+    }
     best=gain;
     return true;
 }

@@ -15,6 +15,7 @@ void CadViewport::setPreviewInspection(const ForgeCad::PreviewInspectionOptions 
     const bool recalculate = options.lines != previewInspection_.lines ||
         options.density != previewInspection_.density || options.scale != previewInspection_.scale ||
         (previewInspection_.reference && !options.reference) ||
+        options.verifySectionPeak != previewInspection_.verifySectionPeak ||
         options.azimuth != previewInspection_.azimuth || options.elevation != previewInspection_.elevation ||
         options.sectionPercent != previewInspection_.sectionPercent ||
         options.sectionCoordinate != previewInspection_.sectionCoordinate;

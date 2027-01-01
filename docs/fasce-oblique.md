@@ -25,7 +25,7 @@ Il gradiente intrinseco include sia le variazioni lungo il taglio sia quelle pas
 - `fk_plane_fairing.cpp` aggiunge alle stazioni dei pettini un punto interno rappresentativo per pezza raggiunta. La scelta del passo conserva i controlli U/V e i vincoli di ogni piano, esclude aumenti dell’energia o del picco campionato in ciascuna fascia e considera la diminuzione relativa delle energie. Le quattro file di bordo protette, i rifili, i pesi e i poli manuali rimangono fermi. Se manca un miglioramento accettabile, la regolarizzazione non sposta i poli.
 - Il pannello, l’anteprima e il formato degli extra di superficie condividono orientamento, quota e collegamento. Lo schema 22 aggiunge azimut, elevazione e flag di collegamento ai record che ne hanno bisogno. Gli altri piani restano leggibili nel formato a due valori. Senza fasce si evita la quadratura.
 
-La misura è un integrale numerico di un campo continuo nelle zone regolari. Un guadagno complessivo può convivere con un aumento locale. Il massimo è campionato e la quadratura non fornisce un limite superiore rigoroso. G3 riguarda il bordo scelto. Gli altri giunti e la qualità di Classe A dell’intero pezzo richiedono verifiche distinte.
+La misura è un integrale numerico di un campo continuo nelle zone regolari. Un guadagno complessivo può convivere con un aumento locale. Al picco campionato della quadratura si affianca ora un [intervallo per il massimo tra campioni](massimi-sezioni.md) su ogni piano e fascia. Le prove qui sotto descrivono la versione precedente a questa aggiunta. G3 riguarda il bordo scelto. Gli altri giunti e la qualità di Classe A dell’intero pezzo richiedono verifiche distinte.
 
 ## Esempi modificabili
 

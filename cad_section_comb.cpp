@@ -1,5 +1,7 @@
 #include "fk_section_comb.h"
 #include "cad_shape_analysis.h"
+#include "cad_section_peak.h"
+#include <set>
 #include "fk_boolean.h"
 #include "fk_cancel.h"
 #include "fk_classify.h"
@@ -31,7 +33,7 @@ Box sliderBox(const Body &body, FaceId id, const Box &bound) {
     return box.isEmpty() ? bound : box;
 }
 
-struct Profile {
+struct CombPath {
     int face;
     std::vector<SectionTooth> teeth;
 };
@@ -78,7 +80,7 @@ ShapeAnalysis analyzeSectionComb(const ExtrusionObject &object, const PreviewIns
     const Body plane=makePlaneSheet(sectionFrame(cut,bounds),2*std::max(1.,bounds.diagonal()));
     BooleanOptions options;
     options.threads = 1;
-    std::vector<Profile> paths;
+    std::vector<CombPath> paths;
     int skipped = 0, uncertain = 0, budget = 8192;
     const auto sections = bodySectionCurvesWithOrigins(plane,body,options);
     const int pieces = int(std::count_if(sections.begin(),sections.end(),[&](const auto &s) {
@@ -180,9 +182,22 @@ ShapeAnalysis analyzeSectionComb(const ExtrusionObject &object, const PreviewIns
         }
         out.section = std::move(trace);
         out.report << QStringLiteral("Tratti %1 · Estremi interni %2 · Cambi di segno %3. "
-                                     "Picco |κ| %4 mm⁻¹ su F%5 in (%6, %7, %8) mm. Scala %9 mm².")
+                                     "Picco campionato |κ| %4 mm⁻¹ su F%5 in (%6, %7, %8) mm. Scala %9 mm².")
             .arg(count).arg(turns).arg(flips).arg(peak,0,'g',6).arg(peakFace)
             .arg(peakPoint.x(),0,'g',6).arg(peakPoint.y(),0,'g',6).arg(peakPoint.z(),0,'g',6).arg(scale,0,'g',5);
+    }
+    if (settings.verifySectionPeak) {
+        std::set<int> checked;
+        for (const auto &path:paths) {
+            if (!checked.insert(path.face).second) continue;
+            const auto &face=body.face(FaceId(path.face));
+            const auto *s=dynamic_cast<const BSplineSurface *>(face.surface.get());
+            if (!s) continue;
+            const auto maximum=Kernel::detail::sectionPeak(*s,Kernel::detail::supportSpans(*s),normal,
+                                                           {cut.coordinate,cut.coordinate});
+            out.report << QStringLiteral("F%1 · massimo |κ| sul supporto NURBS senza rifili · %2.")
+                              .arg(path.face).arg(sectionPeakText(maximum));
+        }
     }
     if (skipped || uncertain || !budget)
         out.report << QStringLiteral("Parziale. Tratti esclusi %1, campioni incerti %2.").arg(skipped).arg(uncertain);
