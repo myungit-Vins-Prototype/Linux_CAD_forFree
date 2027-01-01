@@ -2,7 +2,7 @@
 """Esegue i test del kernel compilati con AddressSanitizer e UBSan.
 
 I TIMEOUT di CTest sono tarati sulla build Release. Qui i comandi vengono da
-CTest, ma ogni processo ha un unico limite piu' ampio. Le suite aggregata e di Sformo
+CTest, ma ogni processo ha un unico limite piu' ampio. Le suite aggregata, di Sformo e di quantizzazione
 usano un processo per caso. Un test fallisce per codice di uscita o
 per qualunque segnalazione dei sanitizer.
 
@@ -72,11 +72,11 @@ HEAVY_SUITES = {"forgekernel_draft_tests", "forgekernel_nurbs_support_tests",
 def shard_tests(tests, index, count):
     if count > 1:
         tests = sorted(tests, key=lambda item: item[0] not in HEAVY_SUITES)
-    # Dividi Sformo dopo la distribuzione. Gli altri gruppi conservano
+    # Dividi le suite dopo la distribuzione. Gli altri gruppi conservano
     # i propri test, anche quando si aggiungono casi alla suite.
     selected = []
     for name, command in tests[index - 1::count]:
-        if name == "forgekernel_draft_tests" and len(command) == 1:
+        if name in {"forgekernel_draft_tests", "forgekernel_quantize_tests"} and len(command) == 1:
             selected.extend(exact_cases(command[0]))
         else:
             selected.append((name, command))
@@ -118,9 +118,12 @@ CONTOURS = {"forgekernel_tests/BlendTopContourWithCornerRadiusEqualToFillet",
 
 
 def run_batches(pool, tests, timeout, environment):
-    regular = [item for item in tests if item[0] not in CONTOURS]
+    # I reticoli trattengono molte allocazioni sotto ASan. Due casi
+    # alla volta, separati dalle altre suite, col medesimo limite per caso.
+    grids = [item for item in tests if item[0].startswith("forgekernel_quantize_tests/")]
+    regular = [item for item in tests if item[0] not in CONTOURS and item not in grids]
     isolated = [[item] for item in tests if item[0] in CONTOURS]
-    for batch in [regular, *isolated]:
+    for batch in [regular, *(grids[i:i+2] for i in range(0,len(grids),2)), *isolated]:
         if batch and batch[0][0] in CONTOURS:
             print(f"Prova isolata: {batch[0][0]}{available_memory()}", flush=True)
         futures = {pool.submit(execute, item, timeout, environment): item[0] for item in batch}

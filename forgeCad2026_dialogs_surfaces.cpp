@@ -1382,6 +1382,7 @@ bool offsetDialog(QMainWindow *window, CadViewport *viewport, const QString &tit
     QComboBox *bodyBox = nullptr;
     if (!deleteFace) {
         bodyBox = new QComboBox(&dialog);
+        bodyBox->setObjectName(QStringLiteral("offsetBody"));
         for (int index : candidates) bodyBox->addItem(resultBodyLabel(viewport, index, false));  // i corpi, non le funzioni
         bodyBox->setCurrentIndex(int(candidates.indexOf(definition.firstBody)));
         bodyBox->setEnabled(replaced < 0);

@@ -934,7 +934,18 @@ auto FaceIntegrator<VolumeOnly>::finIntegral(const FinTrack &track) const -> Loo
         // v e' noto a meno dell'arrotondamento delle coordinate: G ha quindi
         // un'incertezza f(u, v) dv, con dv ~ (|P| + dimensione) eps / |Sv|.
         const FaceEvaluation local = integrand(d);
-        const double vExtent = (norm(c[0]) + scale_) / std::max(std::sqrt(cc), 1e-300);
+        // Su un polo con Sv nullo, invertire la metrica non fornisce
+        // alcuna stima di dv. Con una SP-curve il parametro e' dato
+        // direttamente nel dominio della carta. Usa la scala del dominio
+        // per il suo arrotondamento, anche su pannelli larghi un solo ulp.
+        const auto vExtent = [&] {
+            if (track.pcurve && cc == 0.) {
+                const auto domain = surface_->vDomain();
+                if (domain.isFinite())
+                    return std::max({std::abs(uv[1]),std::abs(domain.lo),std::abs(domain.hi),domain.length()});
+            }
+            return (norm(c[0]) + scale_) / std::max(std::sqrt(cc), 1e-300);
+        }();
         LoopEvaluation out;
         for (std::size_t k = 0; k < count; ++k) {
             out.value[k] = -g.value[k] * du;

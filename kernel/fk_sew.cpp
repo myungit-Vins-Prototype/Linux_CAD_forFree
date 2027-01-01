@@ -596,8 +596,12 @@ static SewResult sewSheetsImpl(const std::vector<const Body *> &bodies, double t
     for (const detail::RawFace &face : model.faces)
         for (const auto &loop : face.loops)
             for (const detail::RawFin &fin : loop) ++uses[fin.edge];
-    for (const auto &[edge, n] : uses)
+    for (const auto &[edge, n] : uses) {
         if (n == 1) ++result.freeEdges;
+        if (thickness > 0. && n > 2)
+            throw std::domain_error("spessore: verificare i bordi liberi della superficie di partenza (" +
+                                    std::to_string(n) + " incidenze sullo spigolo " + std::to_string(edge) + ")");
+    }
     detail::AssemblyMap assembled;
     {
         const detail::PhaseTimer timer("cucitura: assemblaggio");

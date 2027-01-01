@@ -88,9 +88,20 @@ ForgeBody collectSheets(const std::vector<ForgeBody> &bodies) {
     const auto geometry=Kernel::publishBody(std::move(result));registerDeclaredHistory(geometry,bodies,std::move(history));return geometry;
 }
 
-static ForgeBody moved(const ForgeBody &base,const Transform3 &transform) {
-    BodyHistory history;Body body=transformBody(*base,transform,&history);
-    const auto result=Kernel::publishBody(std::move(body));registerDeclaredHistory(result,{base},std::move(history));return result;
+static ForgeBody moved(const ForgeBody &base,const Transform3 &transform, int occurrence = 0) {
+    BodyHistory history;
+    Body body = transformBody(*base,transform,&history);
+    DeclaredAliases labels;
+    if (occurrence) {
+        // Conservare l'istanza prima che collectSheets o la booleana
+        // riuniscano i collegamenti alla medesima sorgente.
+        labels.edges.resize(std::size_t(history.resultSize(EntityKind::Edge)));
+        for (auto e : body.edges())
+            labels.edges[std::size_t(e.index)].push_back("@copy." + std::to_string(occurrence));
+    }
+    const auto result = Kernel::publishBody(std::move(body));
+    registerDeclaredHistory(result,{base},std::move(history),std::move(labels));
+    return result;
 }
 // Unione a coppie (albero bilanciato): le booleane restano tra corpi piccoli.
 ForgeBody uniteAll(std::vector<ForgeBody> bodies) {
@@ -281,7 +292,8 @@ ForgeBody forgePattern(const ForgeBody &base, const std::vector<Transform3> &pla
     try {
         std::vector<ForgeBody> copies;
         if (keepOriginal) copies.push_back(base);
-        for (const Transform3 &t : placements) copies.push_back(moved(base,t));
+        int occurrence = 0;
+        for (const Transform3 &t : placements) copies.push_back(moved(base,t,++occurrence));
         if (copies.empty()) return setError(error, QStringLiteral("Nessuna istanza.")), nullptr;
         if (copies.size() == 1) return copies.front();
         if (base->isSheet()) return collectSheets(copies);
@@ -300,7 +312,8 @@ ForgeBody forgePatternFeature(const ForgeBody &target, const ForgeBody &tool, ::
     try {
         std::vector<ForgeBody> tools;
         if (keepOriginal) tools.push_back(tool);
-        for (const Transform3 &t : placements) tools.push_back(moved(tool,t));
+        int occurrence = 0;
+        for (const Transform3 &t : placements) tools.push_back(moved(tool,t,++occurrence));
         if (tools.empty()) return setError(error, QStringLiteral("Nessuna occorrenza attiva.")), nullptr;
         const auto allTools=uniteAll(std::move(tools));
         const auto result=forgeBooleanWithHistory(target,allTools,operation==::BooleanOperation::Union?Kernel::BooleanOperation::Unite:Kernel::BooleanOperation::Subtract);

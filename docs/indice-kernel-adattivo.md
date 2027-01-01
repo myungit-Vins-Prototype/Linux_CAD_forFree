@@ -1,5 +1,9 @@
 # Indice delle ottimizzazioni adattive di ForgeCAD
 
+## Raccordi su più carte, masse e incroci dei contorni · 01/01/2027
+
+[Verifica indipendente](verifica-indipendente-01.md). Le catene su più carte possono usare un appoggio composto circoscritto alla selezione. Nei calcoli di massa si usa il dominio V al polo con curva parametrica esplicita. In fk_body_check.cpp due Bézier complete con pesi positivi e poli separati ai lati del vertice comune evitano l’intersezione UV completa su quella sola fase periodica. Sul reticolo toroidale le coppie di spline da intersecare scendono da 116.144 a 16.160 per passaggio.
+
 ## Booleane al nodo di tangenza · 01/01/2027
 
 [Contorni e vertici dei cilindri](nodo-cilindri.md). `fk_boolean.cpp` separa gli angoli per estremo dello spigolo, con indice diretto, e preserva il giro dei due lobi. Nel recupero degli intervalli di scambio `fk_exchange.cpp` verifica la chiusura solo per proiezioni coincidenti.

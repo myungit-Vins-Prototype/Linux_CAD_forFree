@@ -223,7 +223,8 @@ void mergeCollinearEdges(Lists &lists, double tolerance, std::optional<detail::J
 
 }
 
-static Body unifyBody(const Body &body, double tolerance, BodyHistory *history, std::optional<detail::JoinContinuity> joinSplines, bool deferTrims = false) {
+static Body unifyBody(const Body &body, double tolerance, BodyHistory *history, std::optional<detail::JoinContinuity> joinSplines,
+                      bool deferTrims = false, const Body *original = nullptr) {
     if (history) *history = BodyHistory();
     const std::vector<FaceId> faceIds = body.faces();
     std::map<int, int> position;
@@ -238,6 +239,10 @@ static Body unifyBody(const Body &body, double tolerance, BodyHistory *history, 
         const Edge &edge = body.edge(e);
         if (body.isLaminar(e)) continue;  // bordo di una lamina
         const FaceId f1 = body.finFace(edge.forward), f2 = body.finFace(edge.backward);
+        // Nel percorso circoscritto al raccordo si tolgono soltanto
+        // le cuciture delle superfici appena composte.
+        if (original && (body.face(f1).surface != body.face(f2).surface ||
+                         body.face(f1).surface == original->face(f1).surface)) continue;
         if (f1 == f2 || sameDomain(body.face(f1), body.face(f2), tolerance)) parent[find(position[f1.index])] = find(position[f2.index]);
     }
     for (EdgeId e : body.edges()) {
@@ -249,7 +254,7 @@ static Body unifyBody(const Body &body, double tolerance, BodyHistory *history, 
             // Una NURBS chiusa ma non periodica richiede entrambi i lati del
             // rettangolo UV. La cucitura della stessa faccia non e' un bordo
             // interno tra facce da fondere: rimuoverla apre il dominio UV.
-            parameterSeam = first == second && !surface.isUPeriodic() && !surface.isVPeriodic();
+            parameterSeam = first == second && (original || (!surface.isUPeriodic() && !surface.isVPeriodic()));
         }
         internal[e.index] = !body.isLaminar(e) && !parameterSeam
             && find(position[body.finFace(edge.forward).index]) == find(position[body.finFace(edge.backward).index]);
@@ -429,7 +434,8 @@ Body unifySameDomain(const Body &body, double tolerance, BodyHistory *history) {
     return unifyBody(body, tolerance, history, std::nullopt);
 }
 
-static std::optional<Body> unifyCharts(const Body &input, BodyHistory *history, detail::JoinContinuity mode, bool deferTrims = false) {
+static std::optional<Body> unifyCharts(const Body &input, BodyHistory *history, detail::JoinContinuity mode,
+                                       bool deferTrims = false, const std::vector<EdgeId> *chain = nullptr) {
     Body charts = input;
     bool any = false;
     for (bool changed = true; changed;) {
@@ -474,8 +480,33 @@ static std::optional<Body> unifyCharts(const Body &input, BodyHistory *history, 
         }
     }
     if (!any) return {};
+    if (chain) {
+        // La selezione deve effettivamente attraversare una cucitura:
+        // due carte distinte, composte nello stesso appoggio. Una sola
+        // carta toccata non giustifica cancellare la giunzione del fianco.
+        std::map<const Surface *, std::set<int>> incident;
+        for (EdgeId e : *chain) {
+            for (FinId use : {input.edge(e).forward, input.edge(e).backward}) {
+                const FaceId f = input.finFace(use);
+                if (charts.face(f).surface != input.face(f).surface)
+                    incident[charts.face(f).surface.get()].insert(f.index);
+            }
+        }
+        bool crossed = false;
+        for (FaceId f : charts.faces()) {
+            if (charts.face(f).surface == input.face(f).surface) continue;
+            if (incident[charts.face(f).surface.get()].size() > 1) {
+                crossed = true;
+                continue;
+            }
+            charts.face(f) = input.face(f);
+            for (LoopId l : charts.face(f).loops)
+                for (FinId use : charts.loopFins(l)) charts.fin(use) = input.fin(use);
+        }
+        if (!crossed) return {};
+    }
     BodyHistory merged;
-    Body result = unifyBody(charts, linearResolution(), history ? &merged : nullptr, mode, deferTrims);
+    Body result = unifyBody(charts, linearResolution(), history ? &merged : nullptr, mode, deferTrims, chain ? &input : nullptr);
     if (history) {
         BodyHistory atlas = makeHistory({&input}, charts);
         for (FaceId f : charts.faces()) atlas.declareOrigins(EntityKind::Face, f.index,
@@ -492,8 +523,9 @@ std::optional<Body> unifyTangentNurbsSupports(const Body &input, BodyHistory *hi
     return unifyCharts(input,history,detail::JoinContinuity::Tangent);
 }
 
-std::optional<Body> detail::blendSupportAtlas(const Body &input, BodyHistory &history) {
-    return unifyCharts(input, &history, JoinContinuity::Tangent, true);
+std::optional<Body> detail::blendSupportAtlas(const Body &input, BodyHistory &history,
+                                               const std::vector<EdgeId> *chain) {
+    return unifyCharts(input, &history, JoinContinuity::Tangent, true, chain);
 }
 
 std::optional<Body> detail::draftPositionAtlas(const Body &input, BodyHistory *history) {

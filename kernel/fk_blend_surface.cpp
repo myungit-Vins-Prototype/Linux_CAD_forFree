@@ -1010,6 +1010,10 @@ public:
             }
             breaks.erase(breaks.begin() + std::ptrdiff_t(k + 1 == breaks.size() && k > 1 ? k - 1 : k));
         }
+        // Una sola sezione non definisce alcuna campata. Segnala il
+        // fallimento geometrico prima di costruire i poli della superficie.
+        if (breaks.size() < 2)
+            throw std::domain_error("blendEdges: tratto di raccordo senza campate risolvibili");
         if (trackContacts) {
             const auto roots = solver_.contactBreaks(range_, breaks, [&](double t) {
                 const auto &at = section(t);
@@ -3897,6 +3901,9 @@ Body blendSurfaceChainsWithGuide(const Body &input, const std::vector<EdgeId> &s
             const double margin = 0.25*size/norm(body.edge(cf.edge).curve->derivative(endpoint));
             if (dir*(t-inner) <= 1e-10 || dir*(t-endpoint) > 20.0*margin) continue;
             const double outer = dir*(t-endpoint)>0.0 ? t+dir*margin : endpoint;
+            // Una radice sull'estremo non consuma il bordo successivo.
+            // Non costruire una pezza [t,t] dopo il controllo della catena.
+            if (outer == t) continue;
             const Section known = piece.blend->section(t);
             Piece extension = makePiece(piece.chainFin, onA ? piece.b : nextSupport,
                                         atStart ? outer : t, atStart ? t : outer, onA ? nextSupport : piece.a);

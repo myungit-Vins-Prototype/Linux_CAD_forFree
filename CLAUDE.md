@@ -86,6 +86,8 @@ ctest --test-dir forgecad-release --output-on-failure
 
 ## Interventi recenti
 
+01/01 [Verifica indipendente](docs/verifica-indipendente-01.md). Raccordi, nomi, massa, pannelli e quote. 7/7 NURBS, 219 31/62/66, 0 errori. 37 nominali OK, 9/180 a ±3% invariati. CSV 47→35 su 138 ed 8→5 su 51, un rifiuto. ASan Quantize 26/26. Ciotola 43 senza cache, 0 dopo salvataggio su copia. Quantize su calotte toroidali 116144→16160 coppie UV per passaggio. ASan NURBS 7/7. Test coperchi corretto con verifica della presa, test invariato. Tempi di interferenze, filetti e spessore nel rapporto. Release 339 CTest + OpenGL X11 OK, mappa OK. CI sul push. Prima dei push kernel compilare tutto ed eseguire CTest completo, PRT e varianti.
+
 01/01 [Analisi](docs/analisi-superfici.md) [Match](docs/match-surface.md) [sezioni](docs/ondulazioni.md) [G3](docs/match-g3.md) [κ](docs/guida-curvatura.md) [piani](docs/piani-curvatura.md) Offset 18 G0. [Fasce](docs/fasce-oblique.md) [Massimi](docs/massimi-sezioni.md) [Flessi](docs/flessi.md) G3×5 35±=.
 
 31/12 [Prestazioni](docs/prestazioni-31.md) e [riferimenti](docs/interferenze-offset-collettore.md). Trapunta 54,70→9,15 s, 219 cucitura 7,09→0,30 s. Nodo comune. Part23 1,554→1,327 s, Hook 10,368→4,826 s, Bottle O18 28,248→20,558 s. Loft/offset B-rep=. Collettore, operandi e prese E14+ OK riaperto. E14− ed E3+ R45 gradino E39, 4,70 mm. Linux app, runner, 720K 218 cuciture 46 pose e griglia, 8 loft, 21 CT, mappa OK. 33 PRT OK, ±3% 148/154, 92→36 errori. Aperti R45, R18 Esercizio269 e Filettatura 3 Valvola. forgecad-release/verifica-priorita-31/.
@@ -100,12 +102,8 @@ ctest --test-dir forgecad-release --output-on-failure
 
 29/12 [L](docs/sformo-verifiche.md) [269](docs/booleane-tangenti.md) [382](docs/volumi-382.md) [3285](docs/svuota-3285.md) [39](docs/raccordo-39.md) [M](docs/massa-nurbs.md) [26](docs/verifica-volumi-26.md) [Trim T e centri](docs/schizzo-tagli.md) GL/VK 30CT 26/26 715/715 T480 Qt210 PRT23= [Anelli](docs/consolidamento-kernel.md#svuota-su-anelli-di-raccordi) c7c11bc. verifiche-tmp-29.tar.zst. [Nodo](docs/nodo-cilindri.md) 35±=.
 
-27/12 [Stress](docs/consolidamento-kernel.md) 13/14. PRT23 32→23, Scatola17/17. Sweep38+220 OK. 10k OK, 10k 6→0 ×3. L304+GL. Prec.6480×5 L24CT no GUI. CI 0f9758d 4/5 R4 143. [R→Sformo](docs/sformo-verifiche.md) 16→48/48, Qt4 STEP/PRT48 256×2. Mitra/apici, G1 50/50. 313/410, 52 nonconv. 954/1254, 916 completi. L653K/34CT. V5 rb1616 G937 V9 E2 384/570 V10 T11 66/66. 4576/6480+36/72. 44+16. L685K 305+GL Qt SAN PRT23=18err.
-
 30/12 [Smusso](docs/smusso.md). Unificato con Raggio, 4 schede, gruppi, anteprima manuale, vertici a zero e lamine incrociate. Formato 113. Conico corretto, taglio rettilineo e distanza lungo il bordo. Release Linux, 21 sezioni, 47/87 mm³, 62+7 kernel, 38 CTest, Qt offscreen e mappa OK. Mouse e altri OS non provati. [Raggio 26/12](docs/raggio-selezione.md) Cesto e miniature, Linux 73+1 CT, GL virtuale.
 
-26/12 [Taglia superficie](docs/taglia-superficie.md). 107–109 più corpi, Conserva/Elimina e rifilo strumento, 255 combinazioni OK. Raccordo.prt ripristinava 6 corpi futuri a 7/21. Contesto storico e strumenti filtrati. Linux Qt offscreen 20/21 passaggi, 4/6 parti e Annulla OK. 65 CT (test_viewport -O0), mappa OK. No fisico/Mac/Win.
-
-[Dividi, Loft e conchiglia](docs/history/claude-prima-prestazioni-31.md). [Frecce, CI e pacchetti](docs/history/claude-frecce-ci-2026-12-31.md). [Filettatura e aree](docs/history/claude-prima-piani-2026-12-30.md). [Verso 24/12](docs/history/claude-prima-219-2026-12-30.md). [Stabilità, Bottle2, velocità, collettore, assiemi e rendering 13–24/12](docs/history/claude-prima-divisione-2026-12-25.md).
+[Stress e tagli](docs/history/claude-prima-verifica-01-01.md). [Dividi, Loft e conchiglia](docs/history/claude-prima-prestazioni-31.md). [Frecce, CI e pacchetti](docs/history/claude-frecce-ci-2026-12-31.md). [Filettatura e aree](docs/history/claude-prima-piani-2026-12-30.md). [Verso 24/12](docs/history/claude-prima-219-2026-12-30.md). [Stabilità, Bottle2, velocità, collettore, assiemi e rendering 13–24/12](docs/history/claude-prima-divisione-2026-12-25.md).
 [Anteprime e verifiche fino al 12/12](docs/history/claude-anteprime-2026-12-22.md).
 [Verifiche di novembre](docs/history/claude-verifiche-novembre-2026.md).

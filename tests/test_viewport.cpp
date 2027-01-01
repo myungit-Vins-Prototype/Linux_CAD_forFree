@@ -205,6 +205,7 @@ static QString exampleDocumentPath(const char *name) {
 #include "test_pattern_variation.h"
 #include "document_regression.h"
 #include "document_rebuild_audit.h"
+#include "document_dimension_audit.h"
 #include "../cad_loft_correspondence_editor.h"
 #include "test_document_read.h"
 #include "test_history_suppression.h"
@@ -8280,6 +8281,63 @@ static void solidTrims() {
         using namespace ForgeCad;
         using namespace ForgeCad::Kernel;
         {
+            // I quattro bordi della lamina hanno lo stesso nome storico.
+            const auto sheet = [](double size, double angle, double z) {
+                ExtrusionObject feature;
+                feature.feature = BodyFeature::Imported;
+                feature.featureId = 90091;
+                feature.forgeBody = std::make_shared<const Body>(makePlaneSheet(
+                    Frame3({0,0,z},{0,0,1},{std::cos(angle),std::sin(angle),0}),size));
+                registerImportedHistory(feature.forgeBody);
+                registerFeatureGenealogy(feature,0,{},{});
+                return feature;
+            };
+            const auto base = sheet(10,0,0), changed = sheet(11,0,3), ambiguous = sheet(10,kPi/4,3);
+            const auto chosen = nearestEdge(*base.forgeBody,{0,-10,0},1e-8);
+            auto legacy = edgeReference(*base.forgeBody,chosen,{0,-10,0});
+            require(legacy.edgeIdentity && !legacy.name.isEmpty(), "gruppo storico di quattro omonimi");
+            legacy.subshape = -1;
+            const auto moved = resolveEdgeReference(*changed.forgeBody,legacy,0.,ReferenceState::Same);
+            require(moved.valid() && moved == nearestEdge(*changed.forgeBody,{0,-11,3},1e-8),
+                    "corrispondenza del gruppo dopo spostamento e cambio di lunghezza");
+            require(!resolveEdgeReference(*ambiguous.forgeBody,legacy,0.,ReferenceState::Same).valid(),
+                    "una rotazione a meta' tra due lati non autorizza una scelta");
+        }
+        {
+            QString error;
+            ExtrusionObject root;
+            root.feature = BodyFeature::Primitive;
+            root.featureId = 90092;
+            root.forgeBody = std::make_shared<const Body>(makeBox(Frame3(),2,3,4));
+            registerFeatureGenealogy(root,0,{},{});
+            ExtrusionObject copy;
+            copy.feature = BodyFeature::SurfaceOffset;
+            copy.featureId = 90093;
+            copy.firstBody = 0;
+            copy.forgeBody = forgeOffsetFaces(root.forgeBody,{},0.,&error);
+            require(copy.forgeBody && error.isEmpty(),"copia delle facce per i nomi di origine");
+            registerFeatureGenealogy(copy,1,{}, {root});
+            const auto source = nearestEdge(*copy.forgeBody,{0,0,2},1e-8);
+            const auto ref = edgeReference(*copy.forgeBody,source,{0,0,2});
+            require(ref.name.contains("op.f90092") && ref.name.contains(":copy.0"),
+                    "la copia identifica operando e fianco della sorgente");
+            ExtrusionObject pattern;
+            pattern.feature = BodyFeature::Pattern;
+            pattern.featureId = 90094;
+            pattern.firstBody = 1;
+            pattern.pattern.excluded = {1};
+            pattern.forgeBody = forgePattern(copy.forgeBody,{Transform3::translation({7,0,0})},true,&error);
+            require(pattern.forgeBody && error.isEmpty(),"ripetizione della lamina");
+            registerFeatureGenealogy(pattern,2,{}, {root,copy});
+            const auto target = nearestEdge(*pattern.forgeBody,{7,0,2},1e-8);
+            const auto pick = edgeReference(*pattern.forgeBody,target,{7,0,2});
+            require(pick.name.contains("op.f90093") && pick.name.contains(":copy.2")
+                    && resolveEdgeReference(*pattern.forgeBody,pick,0.,ReferenceState::Same)==target,
+                    "l'istanza conserva il numero prima delle esclusioni");
+            require(!resolveEdgeReference(*copy.forgeBody,pick,0.,ReferenceState::Same).valid(),
+                    "istanza rimossa, vietato usare l'originale");
+        }
+        {
             ExtrusionObject root;
             root.feature = BodyFeature::Primitive;
             root.featureId = 90100;
@@ -11122,7 +11180,8 @@ static void solidTrims() {
         QTimer::singleShot(0, [&] {
             auto *dialog = parent.findChild<QDialog *>();
             if (!dialog) return;
-            dialog->findChild<QCheckBox *>()->setChecked(true);
+            if (auto *complete = dialog->findChild<QCheckBox *>("extendCompleteContours"))
+                complete->setChecked(true);
             dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
         });
         const auto result = extendDialog(&parent, &viewport, QStringLiteral("Test contorni estensione"), 0, -1,
@@ -19034,7 +19093,7 @@ static void solidTrims() {
                     auto *panel = dynamic_cast<FunctionDialogPanel *>(window.findChild<QDialog *>());
                     inspected = panel != nullptr;
                     if (!panel) return;
-                    noBodySelector = panel->findChildren<QComboBox *>().isEmpty();
+                    noBodySelector = !panel->findChild<QComboBox *>("offsetBody");
                     visibilityPreserved = !picker->extrusions_.at(0).visible && picker->extrusions_.at(1).visible
                         && picker->pickBodies_.isEmpty() && !picker->referenceBodyEligible(0) && picker->referenceBodyEligible(1);
                     const Body &innerBody = *picker->extrusions_.at(1).forgeBody;
@@ -20254,6 +20313,14 @@ int main(int argc, char **argv) {
         try { DocumentRegression::verifyRebuilds(); }
         catch (const std::exception &e) { std::cerr << e.what() << std::endl; return 1; }
         return 0;
+    }
+    if (app.arguments().value(1) == QStringLiteral("--audit-dimensions")) {
+        QTemporaryDir settings;
+        if (!settings.isValid()) return 2;
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+        try { return DimensionAudit::run(app.arguments().mid(1)); }
+        catch (const std::exception &error) { std::cerr << error.what() << std::endl; return 2; }
     }
     if (app.arguments().contains(QStringLiteral("--audit-rebuild"))) {
         QTemporaryDir settings;

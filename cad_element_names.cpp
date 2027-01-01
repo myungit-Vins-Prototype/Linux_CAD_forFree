@@ -14,6 +14,7 @@
 #include "cad_feature_dependencies.h"
 #include "cad_kernel.h"
 #include "fk_curve_algo.h"
+#include "fk_bspline.h"
 #include "fk_intersect.h"
 
 namespace ForgeCad {
@@ -49,6 +50,8 @@ struct Entry {
     bool sameIndex = false;
     bool cachedGeometry = false;
     std::string tag;
+    bool nameSources = false;
+    QVector<int> excluded;
     Labeler labeler;
     std::once_flag once;
     std::shared_ptr<const BodyHistory> history;
@@ -166,6 +169,86 @@ std::shared_ptr<Entry> entryOf(const Body &body) {
     return it->second;
 }
 
+// Il lato naturale e' un ruolo della carta sorgente, indipendente
+// dalle coordinate 3D e dalla numerazione del risultato. Una SP-curve
+// generica o un rifilo interno non dimostrano un estremo naturale.
+std::string chartSide(const Body &body, FinId use) {
+    const auto &fin = body.fin(use);
+    const auto &p = fin.pcurve;
+    if (!p) return {};
+    const auto &surface = *body.face(body.finFace(use)).surface;
+    const auto range = body.edge(fin.edge).range;
+    for (int axis : {0,1}) {
+        const auto domain = axis ? surface.vDomain() : surface.uDomain();
+        if (!domain.isFinite()) continue;
+        for (double t : {domain.lo,domain.hi}) {
+            const auto on = [&](const Vec2 &uv) {
+                return std::abs(uv[axis]-t) <= 128*kMachineEpsilon*std::max(1.,std::abs(t));
+            };
+            bool constant = false;
+            if (p->type() == CurveType::Line)
+                constant = on(p->point(range.lo)) && on(p->point(range.hi));
+            else if (const auto *s = dynamic_cast<const BSplineCurve<2> *>(p.get()))
+                constant = std::all_of(s->poles().begin(),s->poles().end(),on);
+            if (constant) return std::string(axis ? ".v" : ".u") + (t == domain.lo ? "0" : "1");
+        }
+    }
+    return {};
+}
+
+// Alias aggiuntivi, ordinati dopo quelli storici. Ogni lato si legge
+// sull'operando prima che la cucitura ne modifichi vicini o verso.
+void nameSourceEdges(const Entry &entry, const Body &body, const BodyHistory &history,
+                     const std::vector<const ElementNames *> &sources, ElementNames &names) {
+    for (auto id : body.edges()) {
+        std::set<std::string> parts;
+        for (const auto &link : history.origins(EntityKind::Edge,id.index)) {
+            if (link.kind != EntityKind::Edge || link.relation == HistoryRelation::Generated ||
+                link.operand < 0 || std::size_t(link.operand) >= sources.size()) continue;
+            const auto *source = sources[std::size_t(link.operand)];
+            const auto &operand = entry.operands[std::size_t(link.operand)];
+            const auto owner = entry.operandInfo.at(link.operand).featureId;
+            const EdgeId origin(link.index);
+            if (!source || !owner || !operand || !operand->contains(origin)) continue;
+            const auto edgeName = source->primary(EntityKind::Edge,link.index);
+            if (edgeName.empty()) continue;
+            std::string part = "op.f" + std::to_string(owner) + "." + edgeName;
+            const auto &e = operand->edge(origin);
+            for (auto use : {e.forward,e.backward}) {
+                if (!use.valid()) continue;
+                const auto &fin = operand->fin(use);
+                const auto role = chartSide(*operand,use);
+                part += use == e.forward ? ".+" : ".-";
+                part += source->primary(EntityKind::Face,operand->finFace(use).index);
+                if (!role.empty()) part += role;
+                else {
+                    part += ".from." + source->primary(EntityKind::Edge,operand->fin(fin.previous).edge.index);
+                    part += ".to." + source->primary(EntityKind::Edge,operand->fin(fin.next).edge.index);
+                }
+            }
+            parts.insert(std::move(part));
+        }
+        if (parts.empty()) continue;
+        std::set<int> copies;
+        const auto &labels = entry.declaredLabels;
+        if (labels && std::size_t(id.index) < labels->edges.size())
+            for (const auto &label : labels->edges[std::size_t(id.index)]) {
+                if (label.compare(0,6,"@copy.") != 0) continue;
+                int occurrence = std::stoi(label.substr(6));
+                for (int excluded : entry.excluded)
+                    if (excluded > 0 && excluded <= occurrence) ++occurrence;
+                copies.insert(occurrence);
+            }
+        if (copies.empty()) copies.insert(0);
+        std::string alias = "~" + entry.tag;
+        for (auto i : copies) alias += ":copy." + std::to_string(i);
+        for (const auto &part : parts) alias += ":" + part;
+        auto &list = names.edges.at(std::size_t(id.index));
+        const auto where = std::lower_bound(list.begin(),list.end(),alias);
+        if (where == list.end() || *where != alias) list.insert(where,std::move(alias));
+    }
+}
+
 void compute(Entry &entry) {
     const std::shared_ptr<const Body> body = entry.body.lock();
     if (!body) return;
@@ -201,12 +284,14 @@ void compute(Entry &entry) {
                 for (std::size_t i = 0; i < namesOfKind.size() && i < table.size(); ++i) {
                     if (table[i].empty()) continue;
                     auto &list = namesOfKind[i];
-                    for (const auto &label : table[i]) list.push_back(prefix + entry.tag + ":" + label + ")");
+                    for (const auto &label : table[i])
+                        if (label.compare(0,6,"@copy.") != 0) list.push_back(prefix + entry.tag + ":" + label + ")");
                     std::sort(list.begin(), list.end());
                     list.erase(std::unique(list.begin(), list.end()), list.end());
                 }
             }
         }
+        if (entry.nameSources) nameSourceEdges(entry,*body,*history,raw,*names);
         names->body = body.get();
         entry.history = history;
         entry.names = names;
@@ -514,6 +599,15 @@ void registerFeatureGenealogy(const ExtrusionObject &body, int index, const QVec
         const ForgeBody &geometry = bodies.at(operand).forgeBody;
         entry->operands.push_back(geometry);
         entry->operandInfo.append({operand, bodies.at(operand).featureId, bodies.at(operand).name, geometry});
+    }
+    entry->nameSources = body.operation < 0 && (body.feature == BodyFeature::Pattern ||
+        body.feature == BodyFeature::SurfaceOffset || body.feature == BodyFeature::Sew);
+    if (body.feature == BodyFeature::Pattern) {
+        const auto &pattern = body.patternComponent > 0 && body.firstBody >= 0 && body.firstBody < index
+            ? bodies.at(body.firstBody).pattern : body.pattern;
+        entry->excluded = pattern.excluded;
+        std::sort(entry->excluded.begin(),entry->excluded.end());
+        entry->excluded.erase(std::unique(entry->excluded.begin(),entry->excluded.end()),entry->excluded.end());
     }
     entry->sameIndex = body.feature == BodyFeature::Transform || body.feature == BodyFeature::Scale;
     entry->tag = body.featureId ? "f" + std::to_string(body.featureId) : "i" + std::to_string(index);

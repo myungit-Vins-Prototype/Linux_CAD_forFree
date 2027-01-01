@@ -34,7 +34,8 @@ std::optional<Body> unifyTangentNurbsSupports(const Body &body, BodyHistory *his
 namespace detail {
 // Solo per il raccordo. Completa con computePCurves prima di usare
 // il corpo: le nuove facce non hanno ancora i trim ricostruiti.
-std::optional<Body> blendSupportAtlas(const Body &input, BodyHistory &history);
+std::optional<Body> blendSupportAtlas(const Body &input, BodyHistory &history,
+                                      const std::vector<EdgeId> *chain = nullptr);
 std::optional<Body> draftPositionAtlas(const Body &input, BodyHistory *history);
 }
 }

@@ -725,13 +725,19 @@ static Body blendTogether(const Body &body, const std::vector<EdgeId> &edges, do
     const bool eligible = !chamfer && propagate && size > linearResolution() && !edges.empty()
         && std::all_of(edges.begin(), edges.end(), [&](EdgeId e) { return body.contains(e) && !body.isLaminar(e); });
     bool prepared = false;
-    const auto prepare = [&]() {
+    bool scoped = false;
+    const auto prepare = [&](bool limit = false) {
         prepared = true;
+        scoped = limit;
+        preparedFailure = {};
+        mapped.clear();
+        mergedFaces.clear();
+        trimsReady = false;
         try {
             // Il certificato dipende dagli appoggi, non dal raggio. Se una
             // faccia scelta attraversa carte G1 gia' componibili, tentare
             // prima sulle carte separate ripete inutilmente fit e mitre.
-            supports = detail::blendSupportAtlas(body, atlas);
+            supports = detail::blendSupportAtlas(body, atlas, limit ? &edges : nullptr);
             if (supports) {
                 std::set<int> used;
                 for (EdgeId original : edges) {
@@ -802,6 +808,13 @@ static Body blendTogether(const Body &body, const std::vector<EdgeId> &edges, do
                 if (std::find(mergedFaces.begin(), mergedFaces.end(), FaceId(merged)) == mergedFaces.end())
                     preferAtlas = false;
         }
+        // Se la catena percorre più carte di uno stesso appoggio,
+        // prova a comporre soltanto quelle prima dei passaggi locali.
+        // Conserva l'atlante completo come ultimo ripiego.
+        if (!preferAtlas && edges.size() > 1) {
+            prepare(true);
+            preferAtlas = supports && !mergedFaces.empty() && !mapped.empty();
+        }
         if (preferAtlas && completeTrimCurves(body)) {
             std::sort(mergedFaces.begin(), mergedFaces.end(), [](FaceId a, FaceId b) { return a.index < b.index; });
             mergedFaces.erase(std::unique(mergedFaces.begin(), mergedFaces.end()), mergedFaces.end());
@@ -828,8 +841,8 @@ static Body blendTogether(const Body &body, const std::vector<EdgeId> &edges, do
         // Conserva il percorso ordinario per le carte non certificabili e
         // come ripiego: nessun risultato precedentemente valido e' perso.
         // Un tentativo composto gia' fallito non va eseguito una seconda volta.
-        if (composedFailure) std::rethrow_exception(composedFailure);
-        if (eligible && !prepared) prepare();
+        if (composedFailure && !scoped) std::rethrow_exception(composedFailure);
+        if (eligible && (!prepared || scoped)) prepare();
         if (preparedFailure) std::rethrow_exception(preparedFailure);
         if (!supports || mapped.empty()) throw;
         return onSupports();

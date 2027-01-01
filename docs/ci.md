@@ -77,6 +77,13 @@ personali. Il token temporaneo fornito da GitHub viene usato dalle azioni;
 la procedura non esegue push, pubblicazioni o installazioni sulle macchine
 degli utenti.
 
+## Prima di pubblicare una modifica al kernel
+
+Compilare tutti i target ed eseguire CTest completo dalla directory di build.
+Il risultato di `forgekernel_tests` copre solo una parte delle suite. Verificare anche
+[i PRT e le variazioni di quota](verifica-indipendente-01.md) su copie.
+Con la CI in errore dare precedenza alle correzioni.
+
 ## Sanitizer del kernel
 
 Il job **Linux kernel ASan e UBSan** compila con clang il kernel e i suoi test,
@@ -101,6 +108,12 @@ Il 24 dicembre 2026 i 713 processi sono passati su macOS arm64, circa 86 minuti
 di CPU in totale.
 
 ### Gruppi, memoria e interruzioni
+
+Quantizzazione mantiene lo stesso gruppo di CI. Il runner interroga
+`forgekernel_quantize_tests --list` dopo la divisione e lancia ogni caso con
+`--exact`, al massimo due contemporaneamente e separati dalle altre suite.
+Rimane il limite di 1.500 secondi per processo. I tempi dei singoli casi
+permettono di distinguere una prova bloccata dalla somma dei tempi.
 
 `--shard 3/3` seleziona il terzo gruppo di test. GitHub numera separatamente
 i tentativi di esecuzione. Per riprodurre questo gruppo con il parallelismo

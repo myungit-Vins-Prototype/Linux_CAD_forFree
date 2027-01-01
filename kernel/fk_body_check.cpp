@@ -614,6 +614,42 @@ void checkLoopCrossings(const Body &body, Report &report) {
         const double tolerance = 1e-10 * std::max(1.0, size);
         const double padding = 2.0 * tolerance;
         bool found = false;
+        // Due Bézier complete con pesi positivi restano negli inviluppi
+        // dei poli. Se i due inviluppi stanno in semipiani aperti opposti
+        // salvo il polo comune, il solo incontro è il vertice. Il margine
+        // angolare serve solo a rinunciare al certificato nei casi incerti.
+        const auto meetOnlyAtVertex = [&](const Piece &p, const Piece &q) {
+            const auto fullSpan = [](const Piece &piece) -> const BSplineCurve<2> * {
+                const auto *curve = dynamic_cast<const BSplineCurve<2> *>(piece.curve.get());
+                if (!curve || curve->poleCount() != curve->degree()+1 || !curve->isClamped() ||
+                    piece.range.lo != curve->domain().lo || piece.range.hi != curve->domain().hi) return nullptr;
+                for (double w : curve->weights()) if (!(w > 0.)) return nullptr;
+                return curve;
+            };
+            const auto *s = fullSpan(p), *t = fullSpan(q);
+            if (!s || !t) return false;
+            for (int h : {0,1}) for (int k : {0,1}) {
+                if (p.ends[h] != q.ends[k]) continue;
+                const Vec2 x = s->poles()[h*s->degree()], y = t->poles()[k*t->degree()];
+                if (x.x() != y.x() || x.y() != y.y()) continue;
+                const Vec2 a = s->poles()[(1-h)*s->degree()]-x, b = t->poles()[(1-k)*t->degree()]-x;
+                if (!(norm(a) > tolerance && norm(b) > tolerance)) continue;
+                const Vec2 axis = a/norm(a) - b/norm(b);
+                const auto separate = [&](const BSplineCurve<2> &curve, int end, Vec2 dir) {
+                    for (int j = 0; j <= curve.degree(); ++j) {
+                        if (j == end * curve.degree()) continue;
+                        const Vec2 r = curve.poles()[j]-x;
+                        if (!(dot(r,dir) > std::max(padding, 0.25*norm(r)))) return false;
+                    }
+                    return true;
+                };
+                if (!separate(*s,h,axis) || !separate(*t,k,-axis)) continue;
+                const auto &vertex = body.vertex(p.ends[h]);
+                if (distance(face.surface->point(x.x(),x.y()),vertex.point) <=
+                    std::max(vertex.tolerance,linearResolution())) return true;
+            }
+            return false;
+        };
         bool unresolvedPhase = false;
         bool unresolvedIntersection = false;
         for (std::size_t a = 0; a < loops.size() && !found; ++a)
@@ -666,6 +702,7 @@ void checkLoopCrossings(const Body &body, Report &report) {
                                     if (u != 0.0 || v != 0.0) overlapTolerance = (I(tolerance) - rounding).lo;
                                 }
                                 const Vec2 shift(u, v);
+                                if (a == b && u == 0. && v == 0. && meetOnlyAtVertex(p,q)) continue;
                                 LoopCurveIntersection intersection;
                                 try {
                                     const CurvePtr<2> other = u == 0.0 && v == 0.0 ? q.curve : translatedCurve(q.curve, shift);
