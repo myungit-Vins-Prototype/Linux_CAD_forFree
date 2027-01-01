@@ -1,5 +1,13 @@
 # Taglia, Spezza e riferimenti sovrapposti nello schizzo
 
+## Centro degli archi · 1 gennaio 2027
+
+Seleziona un arco nello schizzo. Il centro prende il colore della curva, giallo per la selezione e azzurro al passaggio del puntatore. Rimane il solo marcatore di controllo dell'arco. Gli estremi continuano a servire per agganci, quote e vincoli.
+
+L'arco a tre punti e il residuo circolare di Taglia sono entrambi archi analitici. I percorsi di disegno OpenGL e bgfx omettono la spezzata centro, inizio, fine per tutti gli archi circolari. Restano visibili i segmenti e le quote di raggio creati dall'utente. Durante il comando a tre punti l'anteprima mostra il centro appena i tre punti determinano un arco. Il cerchio intero conserva gli agganci ai quadranti.
+
+Prova Linux in Release con un arco a tre punti e uno da cerchio tagliato. `tests/test_sketch_tools_refs.h` verifica gli estremi, il marcatore, le linee del frame e i colori dopo il clic su ciascun arco. Su OpenGL e bgfx Vulkan sono stati controllati anche i pixel delle viste complete con archi non semicircolari e selezione invertita. Comandi simulati in finestre di prova. 30/30 CTest selezionati, mappa verificata. Confronto con f02bcd9 su 35 PRT, 1.366 lavorazioni nominali senza errori, 165/174 variazioni ±3% riuscite e nove esiti negativi invariati. Rapporti e immagini in `forgecad-release/verifica-centri-01/`.
+
 ## Come usarli
 
 Dopo un taglio si modifica la quota esistente. Per esempio, con un cerchio Ø80

@@ -129,6 +129,65 @@
             v.mouseReleaseEvent(&release);
         };
         {
+            CadViewport v; setup(v);
+            v.camera_.zoom_ = 40;
+            v.gridVisible_ = false;
+            v.setDrawingTool(DrawingTool::ThreePointArc);
+            click(v,{-10,0}); click(v,{-2,0}); click(v,{-6,4});
+            v.setDrawingTool(DrawingTool::ThreePointCircle);
+            click(v,{10,0}); click(v,{6,4}); click(v,{2,0});
+            v.setDrawingTool(DrawingTool::Select);
+            auto &sketch = v.sketches_[0];
+            sketch.segments.append({{1,0},{11,0}});
+            require(trimSketchEntity(sketch,{1,1},{6,-4}).error.isEmpty(), "taglio del cerchio di prova");
+            sketch.segments.clear();
+            for (auto &arc : sketch.curves) recalculateCurve(arc,v.tessellationQuality_);
+            require(sketch.curves.size()==2, "arco a tre punti e arco da taglio");
+            for (int i=0; i<2; ++i) {
+                const auto &arc = sketch.curves[i];
+                require(arc.tool==DrawingTool::Arc && arc.controlPoints.size()==3 &&
+                        near(arc.controlPoints.first(),{i ? 6. : -6.,0}), "centro e due estremi geometrici conservati");
+                for (bool hover : {false,true})
+                    require(CadViewport::curveEditMarkers(arc,hover)==QVector<QPointF>{arc.controlPoints.first()},
+                            "solo il centro come marcatore dell'arco");
+            }
+            const auto frame = v.buildViewportFrame();
+            for (const auto &arc : sketch.curves) {
+                require(arc.samples.size()>2, "arco campionato");
+                const auto first = v.mapSketchPoint(arc.samples.first(),sketch);
+                const auto second = v.mapSketchPoint(arc.samples[1],sketch);
+                bool drawn = false;
+                const auto center = v.mapSketchPoint(arc.controlPoints.first(),sketch);
+                const auto start = v.mapSketchPoint(arc.controlPoints[1],sketch);
+                const auto end = v.mapSketchPoint(arc.controlPoints[2],sketch);
+                for (const auto &batch : frame.batches)
+                    for (int j=1; j<batch.size(); j+=2) {
+                        const auto a = batch[j-1].position, b = batch[j].position;
+                        drawn |= a == first && b == second;
+                        require(!((a==center && (b==start || b==end)) || (b==center && (a==start || a==end))
+                                  || (a==start && b==end) || (a==end && b==start)), "corda o raggio nel frame");
+                    }
+                require(drawn, "arco visibile nel frame");
+            }
+            const auto center = [&](int i) {
+                return v.projectWorldPoint(v.mapSketchPoint(sketch.curves[i].controlPoints.first(),sketch)).toPoint();
+            };
+            for (int i=0; i<2; ++i) {
+                click(v,{i ? 6. : -6.,4});
+                require(v.sketchSelections_.size()==1 && v.sketchSelections_.contains({1,i}), "clic sul proprio arco");
+                v.sketchHover_ = {1,1-i};
+                QImage image(v.size(), QImage::Format_ARGB32_Premultiplied);
+                image.fill(Qt::transparent);
+                QPainter painter(&image);
+                v.drawSelectionHighlight(painter);
+                painter.end();
+                require(image.rect().contains(center(i)) && image.rect().contains(center(1-i)), "centri in vista");
+                require(image.pixelColor(center(i))==Gui::kSelectionColor &&
+                        image.pixelColor(center(1-i))==Gui::kHoverColor,
+                        "ogni centro segue solo la selezione o il passaggio sul proprio arco");
+            }
+        }
+        {
             CadViewport v;setup(v);v.setDrawingTool(DrawingTool::ThreePointCircle);
             click(v,{5,0});click(v,{0,5});v.cursorSketchPoint_={-5,0};
             CurveObject preview;require(v.previewCurve(preview) && preview.tool==DrawingTool::Circle

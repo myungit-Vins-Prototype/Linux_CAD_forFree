@@ -592,7 +592,8 @@ ForgeCad::Gui::ViewportFrame CadViewport::buildViewportFrame() {
                 }
             };
             polyline(curve.samples, color);
-            if (sketch.isDivisionPart(1, j) || curve.tool == DrawingTool::Converted || curve.tool == DrawingTool::Spline || curve.tool == DrawingTool::Circle)
+            if (sketch.isDivisionPart(1, j) || curve.tool == DrawingTool::Converted
+                || curve.tool == DrawingTool::Spline || curve.tool == DrawingTool::Circle || curve.tool == DrawingTool::Arc)
                 continue;
             polyline(curve.controlPoints, QVector4D(0.75f, 0.75f, 0.80f, 1.0f));
         }

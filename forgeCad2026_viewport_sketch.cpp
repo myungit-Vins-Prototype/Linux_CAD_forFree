@@ -3311,8 +3311,9 @@ void CadViewport::moveSketchPoints(SketchObject &sketch, int edited, const QVect
 }
 
 QVector<QPointF> CadViewport::curveEditMarkers(const CurveObject &curve,bool hover) {
-    if(curve.tool!=DrawingTool::Circle)return curve.controlPoints;
-    if(curve.controlPoints.isEmpty())return {};
+    if (curve.controlPoints.isEmpty()) return {};
+    if (curve.tool == DrawingTool::Arc) return {curve.controlPoints.first()};
+    if (curve.tool != DrawingTool::Circle) return curve.controlPoints;
     const auto center=curve.controlPoints[0];QVector<QPointF> result{center};
     if(hover&&curve.controlPoints.size()>1){const double radius=pointDistance(center,curve.controlPoints[1]);result<<center+QPointF(radius,0)<<center+QPointF(0,radius)<<center-QPointF(radius,0)<<center-QPointF(0,radius);}
     return result;

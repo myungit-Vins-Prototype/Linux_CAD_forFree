@@ -977,6 +977,14 @@ void CadViewport::drawViewportAnnotations(QPainter &base, ForgeCad::Gui::SketchM
 void CadViewport::drawCurvePreview(QPainter &painter, const SketchObject &sketch) const {
     CurveObject curve;
     if (!previewCurve(curve)) return;
+    if (drawingTool_ == DrawingTool::ThreePointArc) {
+        // Prima di avere tre punti non esiste un centro da mostrare.
+        if (curve.tool != DrawingTool::Arc || curve.controlPoints.isEmpty()) return;
+        const auto center = projectWorldPoint(mapSketchPoint(curve.controlPoints.first(), sketch));
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(QColor(255, 150, 60));
+        painter.drawEllipse(center, 3.5, 3.5);
+    }
     painter.setBrush(Qt::NoBrush);
     const bool centered = curve.tool == DrawingTool::Circle || curve.tool == DrawingTool::Arc || curve.tool == DrawingTool::Polygon
                        || curve.tool == DrawingTool::Ellipse || curve.tool == DrawingTool::CenterRectangle;
@@ -1544,8 +1552,13 @@ void CadViewport::highlightSketchElement(QPainter &painter, const SketchObject &
         painter.setBrush(color);
         for (const QPointF &point : points) painter.drawEllipse(point, 4.0, 4.0);
     } else if (element.kind == 1 && element.index >= 0 && element.index < sketch.curves.size()) {
-        strokeHighlight(painter, projectSketchPolyline(sketch.curves.at(element.index).samples, sketch),
-                        false, color);
+        const auto &curve = sketch.curves.at(element.index);
+        strokeHighlight(painter, projectSketchPolyline(curve.samples, sketch), false, color);
+        if (curve.tool == DrawingTool::Arc && !curve.controlPoints.isEmpty() && &sketch == activeSketchObject()) {
+            const auto center = projectWorldPoint(mapSketchPoint(curve.controlPoints.first(), sketch));
+            painter.setBrush(color);
+            painter.drawEllipse(center, 4.0, 4.0);
+        }
     }
 }
 
@@ -2226,8 +2239,9 @@ void CadViewport::drawSketch() {
             if (curve.construction) drawDashedPolyline(samples, color);
             else if (curve.tool == DrawingTool::Spline) overlayRenderer_.drawWideLineStrip(samples, color, 3.5f);
             else overlayRenderer_.draw(GL_LINE_STRIP, samples, color);
-            // Le spline interpolano i nodi: la spezzata fra i nodi non e' una guida tangente.
-            if (curve.construction || sketch.isDivisionPart(1, curveIndex) || curve.tool == DrawingTool::Converted || curve.tool == DrawingTool::Spline || curve.tool == DrawingTool::Circle) continue;
+            // Il poligono di controllo di un arco aggiungerebbe raggio e corda.
+            if (curve.construction || sketch.isDivisionPart(1, curveIndex) || curve.tool == DrawingTool::Converted
+                || curve.tool == DrawingTool::Spline || curve.tool == DrawingTool::Circle || curve.tool == DrawingTool::Arc) continue;
             QVector<QVector3D> controls;
             controls.reserve(curve.controlPoints.size());
             for (const QPointF &control : curve.controlPoints) {
