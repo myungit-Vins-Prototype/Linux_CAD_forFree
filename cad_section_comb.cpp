@@ -1,3 +1,4 @@
+#include "fk_section_comb.h"
 #include "cad_shape_analysis.h"
 #include "fk_boolean.h"
 #include "fk_cancel.h"
@@ -30,105 +31,10 @@ Box sliderBox(const Body &body, FaceId id, const Box &bound) {
     return box.isEmpty() ? bound : box;
 }
 
-struct Tooth {
-    Vec3 point, direction;
-    double curvature = 0;
-    bool extremum = false, inflection = false;
-};
-
-// La curva d'intersezione serve a trovare i punti, non a stimare la
-// curvatura dalle derivate del fit. La curvatura normale è la proiezione
-// della curvatura della sezione sulla normale della superficie (Meusnier).
-bool sectionTooth(const Surface &surface, const Vec3 &point, const Vec3 &axis,
-                  double tolerance, Tooth &sample) {
-    SurfaceProjection uv;
-    SurfaceCurvature s;
-    if (!isFinite(point) || !projectPointWithin(surface,point,tolerance,uv) ||
-        !surfaceCurvature(surface,uv.u,uv.v,s)) return false;
-    const Vec3 tangent = cross(axis,s.normal);
-    const double sine = norm(tangent);
-    if (!(sine > 1e-8)) return false; // piano tangente, direzione indeterminata
-    const Vec3 t = tangent/sine;
-    double normal = 0;
-    for (int i=0; i<3; ++i) for (int j=0; j<3; ++j)
-        normal += t[i]*s.tensor[i][j]*t[j];
-    sample = {point, cross(t,axis), normal/sine};
-    return std::isfinite(sample.curvature);
-}
-
-// Il fit del kernel può contenere migliaia di nodi anche su un solo
-// tratto regolare. Distribuiamo i denti per lunghezza di corda cumulata,
-// addensandoli alle estremità. I punti sono poi valutati sulla curva.
-std::vector<double> stations(const BodySectionCurve &piece, int count) {
-    auto params = piece.curve->breakpoints(piece.range);
-    for (int i=0; i<=count; ++i)
-        params.push_back(piece.range.lo + piece.range.length()*(double(i)/count));
-    std::sort(params.begin(),params.end());
-    params.erase(std::unique(params.begin(),params.end()),params.end());
-    std::vector<double> length(params.size());
-    auto last = piece.curve->point(params.front());
-    for (size_t i=1; i<params.size(); ++i) {
-        const auto p = piece.curve->point(params[i]);
-        length[i] = length[i-1]+distance(p,last);
-        last = p;
-    }
-    std::vector<double> result;
-    if (!(length.back()>0) || !std::isfinite(length.back())) return result;
-    for (int i=0; i<=count; ++i) {
-        const double f = (i+.01)/(count+.02);
-        const double target = .5*(1-std::cos(kPi*f))*length.back();
-        const auto it = std::upper_bound(length.begin(),length.end(),target);
-        if (it==length.end()) break;
-        const auto j = size_t(it-length.begin());
-        const double u = (target-length[j-1])/(length[j]-length[j-1]);
-        result.push_back(params[j-1]+u*(params[j]-params[j-1]));
-    }
-    return result;
-}
-
 struct Profile {
     int face;
-    std::vector<Tooth> teeth;
+    std::vector<SectionTooth> teeth;
 };
-
-// Isteresi locale solo per i marcatori. Nessuna modifica delle misure
-// né delle tolleranze geometriche. Un pianerottolo conta una sola volta.
-bool markChanges(std::vector<Tooth> &path, int &turns, int &flips) {
-    double peak = 0;
-    for (const auto &q : path) peak = std::max(peak,std::abs(q.curvature));
-    double length = 0;
-    for (size_t i=1; i<path.size(); ++i) length+=distance(path[i].point,path[i-1].point);
-    // Per un arco quasi rettilineo la freccia è circa |κ| L² / 8.
-    // Evita di amplificare altezze sotto la risoluzione del documento.
-    if (!(length>0) || peak*length*length<=8*linearResolution()) return false;
-    const double band = std::max(8*linearResolution()/(length*length),peak*1e-5);
-    int trend = 0, sign = 0;
-    size_t high = 0, low = 0, last = 0;
-    for (size_t i=0; i<path.size(); ++i) {
-        const double k = path[i].curvature;
-        if (std::abs(k)>band) {
-            const int next = k>0 ? 1 : -1;
-            if (sign && next!=sign) {
-                ++flips;
-                path[std::abs(path[last].curvature)<std::abs(k) ? last : i].inflection = true;
-            }
-            sign = next;
-            last = i;
-        }
-        if (k>path[high].curvature) high=i;
-        if (k<path[low].curvature) low=i;
-        if (trend>=0 && path[high].curvature-k>band) {
-            if (trend>0) { path[high].extremum=true; ++turns; }
-            trend=-1;
-            low=i;
-        } else if (trend<=0 && k-path[low].curvature>band) {
-            if (trend<0) { path[low].extremum=true; ++turns; }
-            trend=1;
-            high=i;
-        }
-    }
-    return true;
-}
 
 QVector3D displayPoint(const Vec3 &v) { return {float(v.x()),float(v.y()),float(v.z())}; }
 } // namespace
@@ -178,14 +84,14 @@ ShapeAnalysis analyzeSectionComb(const ExtrusionObject &object, const PreviewIns
         if (piece.coincident || piece.tangent || !piece.curve || !body.contains(piece.secondFace)
             || !(piece.range.length()>0)) { ++skipped; continue; }
         const auto &face = body.face(piece.secondFace);
-        const auto params = stations(piece,samples);
+        const auto params = sectionStations(piece,samples);
         if (params.size()<2) { ++skipped; continue; }
         bool start = true;
         for (const double t : params) {
             cancellationPoint();
             if (!budget) break;
             --budget;
-            Tooth q;
+            SectionTooth q;
             try {
                 const auto p = piece.curve->point(t);
                 if (std::abs(p[axis]-origin[axis])>options.tolerance ||
@@ -209,7 +115,7 @@ ShapeAnalysis analyzeSectionComb(const ExtrusionObject &object, const PreviewIns
     for (auto &path : paths) {
         if (path.teeth.size()<2) { ++uncertain; continue; }
         ++count;
-        if (markChanges(path.teeth,turns,flips)) resolvedBend=true;
+        if (markSectionChanges(path.teeth,turns,flips)) resolvedBend=true;
         for (const auto &q : path.teeth) {
             extent.add(q.point);
             if (std::abs(q.curvature)>peak) {

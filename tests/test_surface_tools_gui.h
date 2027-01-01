@@ -165,6 +165,8 @@ static void surfaceTools() {
                         "Match senza elenchi di superfici");
                 auto *fair=panel->findChild<QCheckBox *>("matchRegularize");
                 auto *sections=panel->findChild<QCheckBox *>("matchSectionFairing");
+                auto *pin=panel->findChild<QPushButton *>("previewSectionGuide");
+                require(pin && !pin->isEnabled() && pin->isHidden(),"Piano attivo solo con pettine calcolato");
                 require(sections && sections->isChecked() && !sections->isEnabled(),"Sezioni inattive prima della regolarizzazione");
                 fair->click();
                 require(sections->isEnabled(),"Guida per sezioni attivabile");
@@ -178,6 +180,30 @@ static void surfaceTools() {
                 clickMatch(model,{10,5,.15f});
                 require(!model.referencePicking() && model.refMarks_.size()==4,"due bordi sovrapposti nella vista");
                 order->setCurrentIndex(2);
+                auto *lines=panel->findChild<QComboBox *>("previewCurvature");
+                auto *hold=panel->findChild<QCheckBox *>("previewSectionHold");
+                auto *fixedCut=panel->findChild<QCheckBox *>("previewSectionFixed");
+                auto *coordinate=panel->findChild<QDoubleSpinBox *>("previewSectionCoordinate");
+                require(lines && hold && fixedCut && coordinate,"Scelta del piano di sezione");
+                fixedCut->setChecked(true);
+                coordinate->setValue(4.5);
+                lines->setCurrentIndex(int(PreviewInspectionOptions::Lines::SectionY));
+                QElapsedTimer wait;
+                wait.start();
+                while (!pin->isEnabled() && wait.elapsed()<10000) QApplication::processEvents();
+                require(pin->isEnabled() && hold->isEnabled(),"Pettine disponibile");
+                hold->click();
+                require(pin->isEnabled(),"La sezione bloccata resta selezionabile");
+                pin->click();
+                auto *saved=panel->findChild<QDoubleSpinBox *>("fairingPlaneCoordinate");
+                auto *remove=panel->findChild<QPushButton *>("removeFairingPlane");
+                require(fair->isChecked() && sections->isChecked() && saved && saved->value()==4.5 &&
+                        saved->prefix().startsWith('Y') && remove,"Piano e quota trasferiti nei parametri");
+                saved->setValue(6.5);
+                remove->click();
+                require(remove->parentWidget()->isHidden(),"Piano rimosso");
+                fair->click();
+                lines->setCurrentIndex(0);
                 auto *buttons=panel->findChild<QDialogButtonBox *>("functionCommitButtons");
                 require(buttons && buttons->button(QDialogButtonBox::Ok)->isEnabled(),"conferma Match Surface");
                 buttons->button(QDialogButtonBox::Ok)->click();
@@ -191,7 +217,8 @@ static void surfaceTools() {
             return QString();
         });
         if (failure) std::rethrow_exception(failure);
-        require(ok && definition.surfaceTool.matchOrder==2,"comando Match Surface G2");
+        require(ok && definition.surfaceTool.matchOrder==2 && definition.surfaceTool.fairingPlanes.empty(),
+                "Comando Match Surface G2 senza piani residui");
         clientOk(model.createBody(definition));
         const auto z = [](const CadViewport &v) {
             const auto &shape=v.extrusions().last().forgeBody;
@@ -247,6 +274,28 @@ static void surfaceTools() {
         require(decoded.last().surfaceTool.sectionFairing && decoded.last().surfaceTool.regularize,"Guida per sezioni persistente");
         auto bad=QJsonDocument::fromJson(guidedData).object();
         require(bad["schema"].toInt()==20,"Schema delle sezioni");
+        guided.last().surfaceTool.fairingPlanes={{0,-3.50219683},{2,160.}};
+        const auto planeData=surfaceToolsExtras(guided);
+        auto cuts=QJsonDocument::fromJson(planeData).object();
+        require(cuts["schema"].toInt()==21,"Schema dei piani di sezione");
+        clientOk(applySurfaceToolsExtras(planeData,decoded));
+        const auto &planes=decoded.last().surfaceTool.fairingPlanes;
+        require(planes.size()==2 && planes[0].axis==0 && planes[0].coordinate==-3.50219683 &&
+                planes[1].axis==2 && planes[1].coordinate==160.,"Piani in coordinate modello persistenti");
+        clientOk(applySurfaceToolsExtras(guidedData,decoded));
+        require(decoded.last().surfaceTool.fairingPlanes.empty(),"Schema 20 ripristina le sezioni automatiche");
+        auto malformed=QJsonDocument::fromJson(planeData);
+        for (const auto &value:QList<QByteArray>{"[]","[[3,0]]","[[0,1],[0,1]]","[[0.5,0]]","[[2,null]]","[[1,1e15]]"}) {
+            auto record=malformed.object();
+            auto records=record["features"].toArray();
+            auto last=records.last().toObject();
+            last["fairingPlanes"]=QJsonDocument::fromJson(value).array();
+            records.replace(records.size()-1,last);
+            record["features"]=records;
+            require(!applySurfaceToolsExtras(QJsonDocument(record).toJson(),invalid).isEmpty(),"Piano corrotto rifiutato");
+        }
+        cuts["schema"]=20;
+        require(!applySurfaceToolsExtras(QJsonDocument(cuts).toJson(),invalid).isEmpty(),"Schema 20 rifiuta i piani");
         bad["schema"]=19;
         require(!applySurfaceToolsExtras(QJsonDocument(bad).toJson(),invalid).isEmpty(),"Schema 19 rifiuta sezioni");
         clientOk(applySurfaceToolsExtras(QJsonDocument(extras).toJson(),decoded));

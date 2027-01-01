@@ -1,5 +1,9 @@
 # Indice delle ottimizzazioni adattive di ForgeCAD
 
+## Piani di sezione scelti in Analisi · 01/01/2027
+
+I [piani a quota fissa](piani-curvatura.md) di Match e Poli guidano la scelta delle finestre e del passo. `fk_plane_fairing.cpp` misura la sola faccia mobile rifilata prima e dopo ogni proposta ammissibile. `fk_section_comb.cpp` calcola il pettine condiviso con Analisi. Senza piani scelti si evita il costo delle intersezioni.
+
 ## Regolarizzazione per curvatura · 31/12/2026
 
 La [guida per sezioni](guida-curvatura.md) in `fk_section_fairing.cpp` calcola la curvatura normale sulle derivate NURBS. La stessa maschera di `fk_surface_fairing.cpp` protegge giunti e rifili. Ogni fascia indipendente conserva lo stato precedente quando il controllo nelle due direzioni rifiuta il passo.

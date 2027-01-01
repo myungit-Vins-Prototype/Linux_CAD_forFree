@@ -25,10 +25,19 @@
 #include <stdexcept>
 namespace ForgeCad {
 static QString sectionNotice(const Kernel::FairingReport &r) {
-    if (!r.moved) return QStringLiteral(" · sezioni invariate entro i vincoli");
-    return QStringLiteral(" · %1 poli regolarizzati · massimo %2 mm · %3 sezioni · energia di variazione di κ −%4% · estremi %5→%6 · cambi di segno %7→%8")
+    QString message;
+    if (!r.moved) message=QStringLiteral(" · sezioni invariate entro i vincoli");
+    else message=QStringLiteral(" · %1 poli regolarizzati · massimo %2 mm · %3 sezioni · energia di variazione di κ −%4% · estremi %5→%6 · cambi di segno %7→%8")
         .arg(r.moved).arg(r.shift,0,'g',5).arg(r.sections).arg(100*(1-r.after/r.before),0,'g',3)
         .arg(r.turnsBefore).arg(r.turnsAfter).arg(r.flipsBefore).arg(r.flipsAfter);
+    for (const auto &cut:r.planes) {
+        message+=QStringLiteral("\n%1 = %2 mm · energia %3 → %4 mm⁻³ · |κ| max %5 → %6 mm⁻¹ · estremi %7→%8 · cambi di segno %9→%10")
+            .arg(QStringLiteral("XYZ").at(cut.plane.axis)).arg(cut.plane.coordinate,0,'g',10)
+            .arg(cut.before,0,'g',6).arg(cut.after,0,'g',6)
+            .arg(cut.peakBefore,0,'g',6).arg(cut.peakAfter,0,'g',6)
+            .arg(cut.turnsBefore).arg(cut.turnsAfter).arg(cut.flipsBefore).arg(cut.flipsAfter);
+    }
+    return message;
 }
 
 namespace {
@@ -177,7 +186,7 @@ void buildSurfaceTool(ExtrusionObject &body, int index, const QVector<SketchObje
             require(body.firstBody==p.sources[0].index, "La faccia mobile non appartiene alla sorgente.");
             const auto guide = bodies[p.targets[0].index].forgeBody;
             MatchReport report;
-            result = matchSurface(*source,moving,*guide,fixed,{p.matchOrder,p.matchReverse,p.maximum,p.tolerance,p.regularize,p.sectionFairing},&report,&history);
+            result = matchSurface(*source,moving,*guide,fixed,{p.matchOrder,p.matchReverse,p.maximum,p.tolerance,p.regularize,p.sectionFairing,p.fairingPlanes},&report,&history);
             body.notice = QStringLiteral("G%1 · spostamento massimo dei poli %2 mm · scarto %3 mm")
                 .arg(p.matchOrder).arg(report.maxPoleShift,0,'g',5).arg(report.gap,0,'g',4);
             if (p.matchOrder>=1) body.notice += QStringLiteral(" · normali %1°").arg(report.angle,0,'g',4);
@@ -296,7 +305,8 @@ void buildSurfaceTool(ExtrusionObject &body, int index, const QVector<SketchObje
                 for (auto &entry:changes) {
                     if (std::find(convertedFaces.begin(),convertedFaces.end(),entry.face)==convertedFaces.end()) continue;
                     FairingReport local;
-                    entry=regularizeSurfacePoles(prepared,entry,p.tolerance,p.maximum,local,p.sectionFairing);
+                    entry=regularizeSurfacePoles(prepared,entry,p.tolerance,p.maximum,local,p.sectionFairing,p.fairingPlanes);
+                    fair.planes.insert(fair.planes.end(),local.planes.begin(),local.planes.end());
                     fair.moved+=local.moved;
                     fair.sections+=local.sections;
                     fair.turnsBefore+=local.turnsBefore;
@@ -338,7 +348,7 @@ void buildSurfaceTool(ExtrusionObject &body, int index, const QVector<SketchObje
 }
 QByteArray surfaceToolsExtras(const QVector<ExtrusionObject> &bodies) {
     QJsonArray records;
-    bool hasProfiles = false, hasMatch = false, advanced = false, sections = false;
+    bool hasProfiles = false, hasMatch = false, advanced = false, sections = false, hasPlanes = false;
     bool mapping=false, multiple=false, targetSet=false, rigid=false, quilt=false, flatten=false, linked=false, solidTrim=false, refit=false, poleFaces=false;
     for (int i = 0; i < bodies.size(); ++i) {
         const auto &b = bodies[i];
@@ -368,6 +378,12 @@ QByteArray surfaceToolsExtras(const QVector<ExtrusionObject> &bodies) {
             if (p.sectionFairing) {
                 sections=true;
                 record["sectionFairing"]=true;
+                if (!p.fairingPlanes.empty()) {
+                    hasPlanes=true;
+                    QJsonArray cuts;
+                    for (auto plane:p.fairingPlanes) cuts.append(QJsonArray{plane.axis,plane.coordinate});
+                    record["fairingPlanes"]=cuts;
+                }
             }
         }
         if (!b.boundaryProfiles.isEmpty()) {
@@ -432,7 +448,7 @@ QByteArray surfaceToolsExtras(const QVector<ExtrusionObject> &bodies) {
                (body.surfaceTool.refitU > 64 || body.surfaceTool.refitV > 64);
     });
     return records.isEmpty() ? QByteArray()
-                             : QJsonDocument(QJsonObject{{"schema", sections ? 20 : advanced ? 19 : hasMatch ? 18 : hasProfiles ? 17 : std::any_of(bodies.cbegin(),bodies.cend(),[](const auto &b){return b.surfaceTool.poleContinuity>=3;}) ? 16 : influence ? 15 : analytic ? 14 : continuity ? 13 : extendedRefit ? 12 : poleFaces ? 11 : refit ? 10 : solidTrim ? 9 : linked ? 8 : flatten ? 7 : quilt ? 6 : rigid ? 5 : targetSet ? 4 : multiple ? 3 : mapping ? 2 : 1}, {"features", records}}).toJson(QJsonDocument::Compact);
+                             : QJsonDocument(QJsonObject{{"schema", hasPlanes ? 21 : sections ? 20 : advanced ? 19 : hasMatch ? 18 : hasProfiles ? 17 : std::any_of(bodies.cbegin(),bodies.cend(),[](const auto &b){return b.surfaceTool.poleContinuity>=3;}) ? 16 : influence ? 15 : analytic ? 14 : continuity ? 13 : extendedRefit ? 12 : poleFaces ? 11 : refit ? 10 : solidTrim ? 9 : linked ? 8 : flatten ? 7 : quilt ? 6 : rigid ? 5 : targetSet ? 4 : multiple ? 3 : mapping ? 2 : 1}, {"features", records}}).toJson(QJsonDocument::Compact);
 }
 QString applySurfaceToolsExtras(const QByteArray &bytes, QVector<ExtrusionObject> &output) {
     auto bodies = output;
@@ -443,7 +459,7 @@ QString applySurfaceToolsExtras(const QByteArray &bytes, QVector<ExtrusionObject
             QJsonParseError error;
             const auto root = QJsonDocument::fromJson(bytes, &error).object();
             require(error.error == QJsonParseError::NoError && root.size() == 2 &&
-                        root["schema"].toInt(-1)>=1 && root["schema"].toInt(-1)<=20 &&
+                        root["schema"].toInt(-1)>=1 && root["schema"].toInt(-1)<=21 &&
                         root["features"].isArray(),
                     "Estensioni superfici danneggiate.");
             const auto integer = [](const QJsonValue &v, int low, int high) {
@@ -454,7 +470,7 @@ QString applySurfaceToolsExtras(const QByteArray &bytes, QVector<ExtrusionObject
             for (const auto &entry : root["features"].toArray()) {
                 require(entry.isObject(), "Record superficie non valido.");
                 const auto o = entry.toObject();
-                require(o.size() == 7 + int(o.contains("sectionFairing")) + int(o.contains("regularize")) + int(o.contains("match")) + int(o.contains("profiles")) + int(o.contains("targets")) + int(o.contains("mapping")) + int(o.contains("sources")) + int(o.contains("trimSides")) + int(o.contains("refit")) + int(o.contains("poleFaces")) + int(o.contains("continuity")) + int(o.contains("influence")), "Record superficie incompleto.");
+                require(o.size() == 7 + int(o.contains("fairingPlanes")) + int(o.contains("sectionFairing")) + int(o.contains("regularize")) + int(o.contains("match")) + int(o.contains("profiles")) + int(o.contains("targets")) + int(o.contains("mapping")) + int(o.contains("sources")) + int(o.contains("trimSides")) + int(o.contains("refit")) + int(o.contains("poleFaces")) + int(o.contains("continuity")) + int(o.contains("influence")), "Record superficie incompleto.");
                 const int i = integer(o["index"], 0, bodies.size() - 1);
                 require(!present.contains(i), "Estensione superficie duplicata.");
                 present.insert(i);
@@ -469,6 +485,22 @@ QString applySurfaceToolsExtras(const QByteArray &bytes, QVector<ExtrusionObject
                     "Guida con le sezioni incompatibile con funzione o schema.");
                 if (p.regularize) require(root["schema"].toInt()>=19 && o["regularize"].toBool(false) &&
                     b.feature==BodyFeature::SurfaceTools && (p.mode==2 || p.mode==6),"Regolarizzazione incompatibile con funzione o schema.");
+                p.fairingPlanes.clear();
+                if (o.contains("fairingPlanes")) {
+                    const auto cuts=o["fairingPlanes"].toArray();
+                    require(root["schema"].toInt()==21 && p.sectionFairing && !cuts.isEmpty() &&
+                            cuts.size()<=Kernel::maxFairingPlanes,"Piani di sezione incompatibili con schema o funzione.");
+                    for (const auto &cut:cuts) {
+                        const auto a=cut.toArray();
+                        require(a.size()==2,"Piano di sezione incompleto.");
+                        const int axis=integer(a[0],0,2);
+                        const double value=a[1].toDouble(NAN);
+                        require(std::isfinite(value) && std::abs(value)<=1e9,"Quota di sezione non valida.");
+                        for (const auto &other:p.fairingPlanes)
+                            require(axis!=other.axis || value!=other.coordinate,"Piano di sezione duplicato.");
+                        p.fairingPlanes.push_back({axis,value});
+                    }
+                }
                 p.poleSoft=false; p.poleRadiusU=3; p.poleRadiusV=6;
                 if(o.contains("influence")) {
                     require(root["schema"].toInt()>=15&&b.feature==BodyFeature::SurfaceTools&&p.mode==2&&o["influence"].isArray()&&o["influence"].toArray().size()==2,"Influenza poli incompatibile con funzione o schema.");

@@ -23,6 +23,89 @@
 #include <array>
 #include <QHeaderView>
 namespace {
+class PlaneChoices final : public QWidget {
+    using Planes=ForgeCad::Kernel::FairingPlanes;
+    Planes planes;
+    QVBoxLayout *rows;
+    QCheckBox *fair=nullptr,*sections=nullptr;
+    void reload() {
+        while (auto *item=rows->takeAt(0)) {
+            item->widget()->hide();
+            item->widget()->deleteLater();
+            delete item;
+        }
+        rows->addWidget(ForgeCad::Gui::wrappedNote(planes.empty()
+            ? QStringLiteral("Sezioni normali automatiche. In Analisi puoi scegliere uno o più piani di taglio.")
+            : QStringLiteral("Piani di taglio in coordinate modello. Rimuovili tutti per tornare alle sezioni automatiche."),this));
+        for (size_t i=0;i<planes.size();++i) {
+            auto *row=new QWidget(this);
+            auto *layout=new QHBoxLayout(row);
+            layout->setContentsMargins(0,0,0,0);
+            auto *value=new QDoubleSpinBox(row);
+            value->setObjectName("fairingPlaneCoordinate");
+            value->setDecimals(8);
+            value->setRange(-1e9,1e9);
+            value->setPrefix(QStringLiteral("%1 = ").arg(QStringLiteral("XYZ").at(planes[i].axis)));
+            value->setSuffix(QStringLiteral(" mm"));
+            value->setKeyboardTracking(false);
+            value->setValue(planes[i].coordinate);
+            layout->addWidget(value,1);
+            auto *remove=new QPushButton(QStringLiteral("Rimuovi"),row);
+            remove->setAutoDefault(false);
+            remove->setObjectName("removeFairingPlane");
+            layout->addWidget(remove);
+            rows->addWidget(row);
+            connect(value,&QDoubleSpinBox::valueChanged,row,[this,i](double x) {
+                planes.at(i).coordinate=x;
+                changed();
+            });
+            connect(remove,&QPushButton::clicked,row,[this,i] {
+                planes.erase(planes.begin()+i);
+                reload();
+                changed();
+            });
+        }
+    }
+public:
+    std::function<void()> changed;
+    PlaneChoices(QWidget *parent,const Planes &p):QWidget(parent),planes(p),rows(new QVBoxLayout(this)) {
+        rows->setContentsMargins(0,0,0,0);
+        reload();
+    }
+    void attach(QFormLayout *form,QCheckBox *enable,QCheckBox *guide) {
+        fair=enable;
+        sections=guide;
+        form->addRow(this);
+        const auto update=[this] {setVisible(fair->isChecked() && sections->isChecked());};
+        connect(fair,&QCheckBox::toggled,this,update);
+        connect(sections,&QCheckBox::toggled,this,update);
+        update();
+    }
+    Planes active() const {
+        return fair->isChecked() && sections->isChecked()?planes:Planes{};
+    }
+    QString append(int axis,double x) {
+        if (!std::isfinite(x) || std::abs(x)>1e9) return QStringLiteral("Quota fuori intervallo.");
+        const bool present=std::any_of(planes.begin(),planes.end(),[&](auto p) {
+            return axis==p.axis && x==p.coordinate;
+        });
+        if (!present) {
+            if (planes.size()>=ForgeCad::Kernel::maxFairingPlanes)
+                return QStringLiteral("Sono già presenti sei piani. Rimuovi un piano nei parametri.");
+            planes.push_back({axis,x});
+            reload();
+        }
+        if (!fair->isChecked()) {
+            const QSignalBlocker block(sections);
+            sections->setChecked(true);
+            fair->setChecked(true);
+        } else if (!sections->isChecked()) sections->setChecked(true);
+        else if (!present) changed();
+        return QStringLiteral("Piano attivo %1 = %2 mm. Puoi cambiare quota o rimuoverlo nei parametri.")
+            .arg(QStringLiteral("XYZ").at(axis)).arg(x,0,'g',10);
+    }
+};
+
 class PoleNumberDelegate final : public QStyledItemDelegate {
   public:
     explicit PoleNumberDelegate(QObject *parent) : QStyledItemDelegate(parent) {}
@@ -61,7 +144,8 @@ static bool matchSurfaceDialog(QMainWindow *window, CadViewport *viewport, const
     dialog.setMinimumWidth(470);
     setDisplayLengthUnit(viewport->lengthUnit(),&dialog);
     auto *form = dialog.createScrollableForm();
-    addPreviewInspection(viewport,dialog,form);
+    auto *cuts=new PlaneChoices(&dialog,params.fairingPlanes);
+    addPreviewInspection(viewport,dialog,form,[cuts](int axis,double x) {return cuts->append(axis,x);});
     auto *help = new QLabel(QStringLiteral("Seleziona nella vista la superficie mobile e poi quella fissa. "
         "Se hanno un solo bordo comune, Match lo riconosce automaticamente."),&dialog);
     help->setWordWrap(true);
@@ -114,6 +198,7 @@ static bool matchSurfaceDialog(QMainWindow *window, CadViewport *viewport, const
     QObject::connect(fair,&QCheckBox::toggled,sections,&QWidget::setEnabled);
     form->addRow(fair);
     form->addRow(sections);
+    cuts->attach(form,fair,sections);
     auto *limit = new ExpressionSpinBox(&dialog);
     limit->setObjectName("matchLimit");
     limit->setDecimals(6);
@@ -204,6 +289,7 @@ static bool matchSurfaceDialog(QMainWindow *window, CadViewport *viewport, const
         params.matchOrder=level->currentIndex();
         params.regularize=fair->isChecked();
         params.sectionFairing=fair->isChecked() && sections->isChecked();
+        params.fairingPlanes=cuts->active();
         params.matchReverse=reverse->isChecked();
         params.maximum=limit->value();
         info->setText(QStringLiteral("Verifica del giunto in corso…"));
@@ -321,6 +407,7 @@ static bool matchSurfaceDialog(QMainWindow *window, CadViewport *viewport, const
     QObject::connect(level,&QComboBox::currentIndexChanged,&dialog,refresh);
     QObject::connect(fair,&QCheckBox::toggled,&dialog,refresh);
     QObject::connect(sections,&QCheckBox::toggled,&dialog,refresh);
+    cuts->changed=refresh;
     QObject::connect(reverse,&QCheckBox::toggled,&dialog,refresh);
     QObject::connect(limit,&QDoubleSpinBox::valueChanged,&dialog,refresh);
     const bool accepted=runFunctionPanel(window,viewport,dialog,form,buttons,[&] {return apply(definition);},advance);
@@ -359,7 +446,9 @@ bool surfaceToolDialog(QMainWindow *window, CadViewport *viewport, const QString
     dialog.setModal(false);
     dialog.setMinimumWidth(mode == 2 ? 580 : 440);
     auto *form = dialog.createScrollableForm();
-    addPreviewInspection(viewport, dialog, form);
+    auto *cuts=mode==2?new PlaneChoices(&dialog,definition.surfaceTool.fairingPlanes):nullptr;
+    if (cuts) addPreviewInspection(viewport,dialog,form,[cuts](int axis,double x) {return cuts->append(axis,x);});
+    else addPreviewInspection(viewport,dialog,form);
     PreviewScope preview(viewport, dialog, form, replaced);
     auto *status = new FunctionMessage(&dialog);
     status->setObjectName("surfaceToolStatus");
@@ -785,6 +874,7 @@ bool surfaceToolDialog(QMainWindow *window, CadViewport *viewport, const QString
         form->addRow(ForgeCad::Gui::wrappedNote(QStringLiteral("Il trascinamento morbido muove i poli vicini della stessa griglia con influenza decrescente. I raggi regolano l'ampiezza in U/V; i vicini sono verdi. Il valore in tabella guida il polo scelto; i vincoli di continuità possono muovere altri poli."),&dialog));
         form->addRow(fair);
         form->addRow(sections);
+        cuts->attach(form,fair,sections);
         form->addRow(QStringLiteral("Spostamento automatico massimo"),fairLimit);
         form->addRow(keepConnected);form->addRow(keepTangent);form->addRow(keepCurvature);
         form->addRow(ForgeCad::Gui::wrappedNote(QStringLiteral("Le facce adiacenti vengono incluse. I poli collegati seguono anche se non selezionati (verdi). G1/G2 mantengono anche i passaggi interni e la cucitura della stessa faccia. G2 conserva i raccordi già lisci; gli spigoli restano netti. Sulle griglie rade possono muoversi molti poli. I giunti con griglie non compatibili sono protetti."),&dialog));
@@ -1030,6 +1120,7 @@ bool surfaceToolDialog(QMainWindow *window, CadViewport *viewport, const QString
             }
             definition.surfaceTool.regularize=fair->isChecked();
             definition.surfaceTool.sectionFairing=fair->isChecked() && sections->isChecked();
+            definition.surfaceTool.fairingPlanes=cuts->active();
             if (fair->isChecked()) definition.surfaceTool.maximum=fairLimit->value();
             if (!fair->isChecked() && definition.surfaceTool.edits.isEmpty() && definition.surfaceTool.refitU == 0 &&
                 std::none_of(definition.surfaceTool.poleFaces.cbegin(),definition.surfaceTool.poleFaces.cend(),[](const SurfacePoleFace &f){return !f.edits.isEmpty();})) {
@@ -1253,6 +1344,7 @@ bool surfaceToolDialog(QMainWindow *window, CadViewport *viewport, const QString
     QObject::connect(fair,&QCheckBox::toggled,fairLimit,&QWidget::setEnabled);
     QObject::connect(fair,&QCheckBox::toggled,&dialog,schedule);
     QObject::connect(sections,&QCheckBox::toggled,&dialog,schedule);
+    if (cuts) cuts->changed=schedule;
     QObject::connect(fairLimit,&QDoubleSpinBox::valueChanged,&dialog,schedule);
     QObject::connect(maximum, &QDoubleSpinBox::valueChanged, &dialog, schedule);
     QObject::connect(tolerance, &QDoubleSpinBox::valueChanged, &dialog, schedule);

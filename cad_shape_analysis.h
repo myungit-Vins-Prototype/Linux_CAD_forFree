@@ -2,17 +2,12 @@
 #define FORGECAD_SHAPE_ANALYSIS_H
 #include "cad_types.h"
 #include "cad_overlay_renderer.h"
-#include "fk_surface.h"
+#include "fk_section_comb.h"
 #include <QStringList>
 #include <optional>
 namespace ForgeCad {
-struct SurfaceCurvature {
-    Kernel::Vec3 normal;
-    double minimum = 0, maximum = 0;
-    double tensor[3][3] = {};
-};
-// Forma di curvatura in coordinate mondo; false nei punti singolari.
-bool surfaceCurvature(const Kernel::Surface &, double u, double v, SurfaceCurvature &);
+using Kernel::SurfaceCurvature;
+using Kernel::surfaceCurvature;
 bool curveCurvature(const Kernel::Curve<3> &, double t, Kernel::Vec3 &point, Kernel::Vec3 &curvature);
 // Il confronto conserva soltanto profilo e inviluppo grafici. La sezione
 // successiva usa la stessa coordinata mondo e la stessa scala in double.

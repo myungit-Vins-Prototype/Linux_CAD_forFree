@@ -71,11 +71,12 @@ BSplineSurfacePtr changedSupport(const Body &sheet, const SurfaceFacePoleChange 
 }
 } // namespace
 SurfaceFacePoleChange regularizeSurfacePoles(const Body &body, const SurfaceFacePoleChange &edit,
-                                             double tolerance, double limit, FairingReport &report, bool sections) {
+                                             double tolerance, double limit, FairingReport &report, bool sections,
+                                             const FairingPlanes &planes) {
     demand(body.contains(edit.face),"Regolarizzazione su faccia assente.");
     const auto input=edit.replacement || !edit.changes.empty() ? changedSupport(body,edit,tolerance)
         : std::dynamic_pointer_cast<const BSplineSurface>(body.face(edit.face).surface);
-    return {edit.face,{},regularizeSurface(body,edit.face,input,edit.changes,limit,report,-1,false,sections)};
+    return {edit.face,{},regularizeSurface(body,edit.face,input,edit.changes,limit,report,-1,false,sections,planes,tolerance)};
 }
 
 Body editBodyFacesPoles(const Body &source, const std::vector<SurfaceFacePoleChange> &changes, double tolerance,

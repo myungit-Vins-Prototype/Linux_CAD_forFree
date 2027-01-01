@@ -1,9 +1,17 @@
 #pragma once
 #include "fk_surface_tools.h"
+#include "fk_fairing_plane.h"
 
 namespace ForgeCad::Kernel {
 
+struct PlaneFairingReport {
+    FairingPlane plane;
+    int pieces=0;
+    double before=0,after=0,peakBefore=0,peakAfter=0;
+    int turnsBefore=0,turnsAfter=0,flipsBefore=0,flipsAfter=0;
+};
 struct FairingReport {
+    std::vector<PlaneFairingReport> planes;
     int moved = 0;
     double shift = 0;
     double before = 0, after = 0; // energia della rete o variazione di curvatura
@@ -16,9 +24,11 @@ struct FairingReport {
 // alle estremità e alle giunzioni interne con continuità inferiore a C2.
 BSplineSurfacePtr regularizeSurface(const Body &body, FaceId face, const BSplineSurfacePtr &input,
                                     const std::vector<SurfacePoleChange> &locked, double limit, FairingReport &report,
-                                    int matchAxis=-1, bool high=false, bool sections=false);
+                                    int matchAxis=-1, bool high=false, bool sections=false,
+                                    const FairingPlanes &planes={},double tolerance=scaledAccuracy(1e-6));
 
 // Compone prima le modifiche esplicite dell'utente, poi le mantiene fisse.
 SurfaceFacePoleChange regularizeSurfacePoles(const Body &body, const SurfaceFacePoleChange &edit,
-                                             double tolerance, double limit, FairingReport &report, bool sections=false);
+                                             double tolerance, double limit, FairingReport &report, bool sections=false,
+                                             const FairingPlanes &planes={});
 } // namespace ForgeCad::Kernel

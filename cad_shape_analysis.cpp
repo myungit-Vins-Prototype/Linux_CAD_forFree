@@ -7,26 +7,6 @@
 #include <cmath>
 namespace ForgeCad {
 using namespace Kernel;
-bool surfaceCurvature(const Surface &s, double u, double v, SurfaceCurvature &out) {
-    out = {};
-    try {
-        Vec3 d[9]; s.evaluate(u, v, 2, d);
-        const Vec3 a = d[3], b = d[1], n = cross(a,b);
-        const double E = dot(a,a), F = dot(a,b), G = dot(b,b), det = squaredNorm(n);
-        if (!(det > 1e-24 * E * G) || !std::isfinite(det) || det == 0) return false;
-        out.normal = n / std::sqrt(det);
-        const double e = dot(out.normal,d[6]), f = dot(out.normal,d[4]), g = dot(out.normal,d[2]);
-        const double H = (e*G - 2*f*F + g*E)/(2*det), K = (e*g-f*f)/det;
-        const double q = std::sqrt(std::max(0.0,H*H-K));
-        out.minimum = H-q; out.maximum = H+q;
-        const Vec3 au = (a*G-b*F)/det, bv = (b*E-a*F)/det;
-        for (int i=0;i<3;++i) for (int j=0;j<3;++j) {
-            out.tensor[i][j] = e*au[i]*au[j]+f*(au[i]*bv[j]+bv[i]*au[j])+g*bv[i]*bv[j];
-            if (!std::isfinite(out.tensor[i][j])) return false;
-        }
-        return std::isfinite(out.minimum) && std::isfinite(out.maximum);
-    } catch (const std::exception &) { return false; }
-}
 bool curveCurvature(const Curve<3> &c, double t, Vec3 &p, Vec3 &k) {
     try {
         Vec3 d[3]; c.evaluate(t,2,d); p=d[0];

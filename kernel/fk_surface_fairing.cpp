@@ -1,5 +1,6 @@
 #include "fk_surface_fairing.h"
 #include "fk_section_fairing.h"
+#include "fk_plane_fairing.h"
 #include "fk_bspline_basis.h"
 #include "fk_cancel.h"
 #include "fk_classify_uv.h"
@@ -104,7 +105,7 @@ bool sameOrientation(const BSplineSurface &a,const BSplineSurface &b) {
 
 BSplineSurfacePtr regularizeSurface(const Body &body, FaceId face, const BSplineSurfacePtr &input,
                                     const std::vector<SurfacePoleChange> &locked, double limit, FairingReport &report,
-                                    int matchAxis,bool high,bool sections) {
+                                    int matchAxis,bool high,bool sections,const FairingPlanes &planes,double tolerance) {
     if (!input || !body.contains(face) || !std::isfinite(limit) || limit<=0)
         throw std::domain_error("Parametri di regolarizzazione non validi.");
     const auto &s=*input;
@@ -138,6 +139,11 @@ BSplineSurfacePtr regularizeSurface(const Body &body, FaceId face, const BSpline
         fixed[p.u*v.n+p.v]=true;
     }
     report={};
+    std::unique_ptr<detail::PlaneControl> guide;
+    if (!planes.empty()) {
+        if (!sections) throw std::domain_error("Attivare la regolarizzazione per sezioni per usare i piani.");
+        guide=std::make_unique<detail::PlaneControl>(body,face,input,planes,report,tolerance);
+    }
     if (std::all_of(fixed.begin(),fixed.end(),[](bool locked){return locked;})) return input;
     // Su campate molto brevi anche uno spostamento piccolo rispetto
     // al pezzo può superare la distanza tra poli adiacenti.
@@ -147,7 +153,7 @@ BSplineSurfacePtr regularizeSurface(const Body &body, FaceId face, const BSpline
             radius[i]=std::min(radius[i],.15*distance(initial[i],initial[i+offset]));
     }
     if (sections) {
-        auto result=detail::fairSections(input,fixed,radius,initial,weights,matchAxis,report);
+        auto result=detail::fairSections(input,fixed,radius,initial,weights,matchAxis,report,guide.get());
         if (result!=input && !sameOrientation(s,*result))
             throw std::domain_error("Regolarizzazione per sezioni con inversione locale.");
         return result;

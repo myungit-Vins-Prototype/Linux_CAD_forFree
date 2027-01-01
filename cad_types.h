@@ -15,6 +15,7 @@
 #include <optional>
 
 #include "kernel/fk_boundary_profile.h"
+#include "kernel/fk_fairing_plane.h"
 #include "cad_build_diagnostic.h"
 #include "cad_display_vectors.h"
 #include "cad_document_version.h"
@@ -862,6 +863,7 @@ struct SurfaceToolParameters {
     int matchOrder=1; // 0 posizione, 1 tangenza, 2 curvatura, 3 variazione della curvatura. Sorgente e guida sono coppie faccia/bordo.
     bool regularize=false; // Poli e Match, solo poli liberi interni
     bool sectionFairing=false; // usa la curvatura delle sezioni, schema 20
+    ForgeCad::Kernel::FairingPlanes fairingPlanes; // tagli scelti in Analisi, schema 21
     bool matchReverse=false; // corrispondenza tra le coordinate crescenti dei due supporti
     double maximum=100,tolerance=1e-6;
     int refitU=0,refitV=0; // 0: griglia originale; altrimenti ricostruzione bicubica 4..256

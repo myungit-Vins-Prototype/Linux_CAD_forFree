@@ -157,8 +157,13 @@ add_library(forgekernel STATIC
     fk_match_trim.h
     fk_surface_fairing.cpp
     fk_surface_fairing.h
+    fk_fairing_plane.h
     fk_section_fairing.cpp
+    fk_section_comb.cpp
+    fk_plane_fairing.cpp
     fk_section_fairing.h
+    fk_section_comb.h
+    fk_plane_fairing.h
     fk_surface_poles_influence.h
     fk_surface_poles_influence.cpp
     fk_surface_poles_constraints.h

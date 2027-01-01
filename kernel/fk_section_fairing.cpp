@@ -1,4 +1,5 @@
 #include "fk_section_fairing.h"
+#include "fk_plane_fairing.h"
 #include "fk_bspline_basis.h"
 #include "fk_cancel.h"
 #include "fk_precision.h"
@@ -177,7 +178,8 @@ std::vector<double> window(const Axis &b,int start,int end) {
 }
 
 void propose(const BSplineSurface &s,const Trace &path,const std::vector<bool> &fixed,
-             std::vector<Vec3> &delta,const std::vector<double> &radius) {
+             std::vector<Vec3> &delta,const std::vector<double> &radius,
+             const PlaneControl *guide,int focus) {
     const auto &a=path.along,&b=path.across;
     const int n=std::clamp(b.n/2,8,64);
     std::vector<int> hits(a.n);
@@ -196,7 +198,16 @@ void propose(const BSplineSurface &s,const Trace &path,const std::vector<bool> &
                 int end=start;
                 while (end+1<b.n && !fixed[idx(end+1)]) ++end;
                 const auto weights=window(b,start,end);
-                const double center=.5*(b.greville(start)+b.greville(end));
+                double center=.5*(b.greville(start)+b.greville(end));
+                if (guide) {
+                    double q;
+                    if (!guide->target(path.reverse,{a.knots[span],a.knots[span+1]},
+                                       {b.knots[start],b.knots[end+b.p+1]},q,focus)) {
+                        start=end+1;
+                        continue;
+                    }
+                    center=(q-b.knots[b.p])/(b.knots[b.n]-b.knots[b.p]);
+                }
                 const int m=std::clamp(int(center*n),0,n-1);
                 const double f=center*n-m;
                 const Vec3 move=(1-f)*samples[m][i-span+a.p]+f*samples[m+1][i-span+a.p];
@@ -304,7 +315,8 @@ bool acceptable(const Band &base,const Band &trial) {
 
 BSplineSurfacePtr fairSections(const BSplineSurfacePtr &input, const std::vector<bool> &fixed,
                                const std::vector<double> &radius, const std::vector<Vec3> &initial,
-                               const std::vector<double> &weights, int matchAxis, FairingReport &report) {
+                               const std::vector<double> &weights, int matchAxis, FairingReport &report,
+                               PlaneControl *guide) {
     const auto &s=*input;
     const Axis u{s.uDegree(),s.uPoleCount(),s.vPoleCount(),s.uKnots()};
     const Axis v{s.vDegree(),s.vPoleCount(),1,s.vKnots()};
@@ -326,8 +338,7 @@ BSplineSurfacePtr fairSections(const BSplineSurfacePtr &input, const std::vector
         if (!j || i>other.spans[j-1]) bands.push_back({j,j+1,{},{}});
         else bands.back().last=j+1;
     }
-    std::vector<Vec3> delta(initial.size());
-    propose(s,path,fixed,delta,radius);
+    std::vector<Vec3> delta;
     const auto build=[&](const std::vector<Vec3> &xyz) {
         return std::make_shared<BSplineSurface>(u.p,v.p,u.knots,v.knots,u.n,v.n,xyz,
                                                 weights,s.isUPeriodic(),s.isVPeriodic());
@@ -344,39 +355,62 @@ BSplineSurfacePtr fairSections(const BSplineSurfacePtr &input, const std::vector
     report.flipsAfter=report.flipsBefore;
     auto xyz=initial;
     auto result=initial;
-    for (double step:{1.,.5,.125}) {
-        for (size_t i=0;i<xyz.size();++i) if (!fixed[i]) xyz[i]=initial[i]+delta[i]*step;
-        const auto candidate=build(xyz);
-        bool done=true;
-        for (auto &base:bands) if (!base.accepted) {
-            Band trial{base.first,base.last,{},{}};
-            if (!profiles(*candidate,path,other,trial) || !acceptable(base,trial)) {
-                done=false;
-                continue;
-            }
-            base.accepted=true;
-            report.turnsAfter-=base.primary.turns-trial.primary.turns;
-            report.flipsAfter-=base.primary.flips-trial.primary.flips;
-            report.after-=base.primary.energy-trial.primary.energy;
-            for (int j=other.spans[base.first]-b.p;j<=other.spans[base.last-1];++j)
-                for (int i=0;i<path.along.n;++i) {
-                    const int id=i*path.along.stride+j*b.stride;
-                    result[id]=xyz[id];
+    // Senza tagli espliciti le fasce indipendenti tengono il primo passo
+    // valido. Un piano può attraversarne diverse: confrontare la superficie
+    // composta con tutti i tagli, prima di accettarla nel suo insieme.
+    const auto baseline=report;
+    std::vector<Vec3> best;
+    const auto attempt=[&](int focus) {
+        delta.assign(initial.size(),Vec3{});
+        propose(s,path,fixed,delta,radius,guide,focus);
+        for (double step:{1.,.5,.25,.125,.0625}) {
+            if (focus<0 && (step==.25 || step==.0625)) continue;
+            if (guide) result=initial;
+            auto metrics=guide?baseline:report;
+            for (size_t i=0;i<xyz.size();++i) if (!fixed[i]) xyz[i]=initial[i]+delta[i]*step;
+            const auto candidate=build(xyz);
+            bool done=true;
+            for (auto &base:bands) if (!base.accepted) {
+                Band trial{base.first,base.last,{},{}};
+                if (!profiles(*candidate,path,other,trial) || !acceptable(base,trial)) {
+                    done=false;
+                    continue;
                 }
+                base.accepted=!guide;
+                metrics.turnsAfter-=base.primary.turns-trial.primary.turns;
+                metrics.flipsAfter-=base.primary.flips-trial.primary.flips;
+                metrics.after-=base.primary.energy-trial.primary.energy;
+                for (int j=other.spans[base.first]-b.p;j<=other.spans[base.last-1];++j)
+                    for (int i=0;i<path.along.n;++i) {
+                        const int id=i*path.along.stride+j*b.stride;
+                        result[id]=xyz[id];
+                    }
+            }
+            if (guide) {
+                if (metrics.after<baseline.before && guide->improves(build(result),metrics)) {
+                    report=metrics;
+                    best=std::move(result);
+                }
+            } else {
+                report=metrics;
+                if (done) break;
+            }
         }
-        if (done) break;
-    }
+    };
+    attempt(-1);
+    // Se la media dei tagli non dà un passo utile, prova le direzioni
+    // dei singoli piani, sempre con la verifica congiunta di tutti i tagli.
+    if (guide && best.empty() && baseline.planes.size()>1)
+        for (int i=0;i<int(baseline.planes.size());++i) attempt(i);
+    if (guide && best.empty()) return input;
+    if (guide) result=std::move(best);
     for (size_t i=0;i<result.size();++i) {
         const double shift=distance(result[i],initial[i]);
         if (shift>0) ++report.moved;
         report.shift=std::max(report.shift,shift);
     }
     if (!(report.shift>linearResolution() && report.after<report.before)) {
-        report.after=report.before;
-        report.turnsAfter=report.turnsBefore;
-        report.flipsAfter=report.flipsBefore;
-        report.shift=0;
-        report.moved=0;
+        report=baseline;
         return input;
     }
     return build(result);

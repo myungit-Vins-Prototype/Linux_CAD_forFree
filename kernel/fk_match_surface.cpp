@@ -418,6 +418,7 @@ Body matchSurface(const Body &source, MatchBoundary moving, const Body &guide, M
                   const MatchOptions &o, MatchReport *report, BodyHistory *history) {
     require(o.order>=0 && o.order<=3 && std::isfinite(o.maxPoleShift) && o.maxPoleShift>0 &&
             std::isfinite(o.tolerance) && o.tolerance>=1.e-9 && o.tolerance<=.01, "Parametri Match Surface non validi.");
+    require(o.planes.empty() || (o.regularize && o.sectionFairing),"Attivare la guida per sezioni prima di scegliere i piani.");
     require(&source!=&guide || moving.face!=fixed.face, "Scegliere due facce diverse.");
     const auto first=trace(source,moving),second=trace(guide,fixed);
     const auto a=side(first),b=side(second);
@@ -440,7 +441,7 @@ Body matchSurface(const Body &source, MatchBoundary moving, const Body &guide, M
         const Side start{left?*left:a.s,a.axis,a.high},target{right?*right:b.s,b.axis,b.high};
         support = matched(start,target,o,r);
         if (o.regularize) {
-            support=regularizeSurface(source,moving.face,support,{},o.maxPoleShift,r.fair,a.axis,a.high,o.sectionFairing);
+            support=regularizeSurface(source,moving.face,support,{},o.maxPoleShift,r.fair,a.axis,a.high,o.sectionFairing,o.planes,o.tolerance);
             r.maxPoleShift=std::max(r.maxPoleShift,r.fair.shift);
         }
         verify(start,{*support,a.axis,a.high},b,o,r);

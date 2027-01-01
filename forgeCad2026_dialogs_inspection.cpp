@@ -1,8 +1,10 @@
 #include "forgeCad2026_dialogs_common.h"
 #include "cad_icons.h"
+#include "cad_shape_analysis.h"
 #include <QElapsedTimer>
 
-void addPreviewInspection(CadViewport *viewport, QDialog &dialog, QFormLayout *form) {
+void addPreviewInspection(CadViewport *viewport, QDialog &dialog, QFormLayout *form,
+                          const std::function<QString(int,double)> &addPlane) {
     if (!viewport) return;
     using Lines = ForgeCad::PreviewInspectionOptions::Lines;
     struct Comparison {
@@ -149,6 +151,25 @@ void addPreviewInspection(CadViewport *viewport, QDialog &dialog, QFormLayout *f
     hold->setToolTip(QStringLiteral("Blocca piano, densità e scala. Modifica i parametri per vedere il profilo precedente in verde."));
     hold->setEnabled(false);
     layout->addWidget(hold);
+    QPushButton *use=nullptr;
+    QLabel *feedback=nullptr;
+    if (addPlane) {
+        use=new QPushButton(QStringLiteral("Usa questo piano per regolarizzare"),box);
+        use->setObjectName("previewSectionGuide");
+        use->setAutoDefault(false);
+        use->setEnabled(false);
+        layout->addWidget(use);
+        feedback=note({});
+        feedback->hide();
+        QObject::connect(use,&QPushButton::clicked,box,[=] {
+            auto trace=comparison->current;
+            if (!trace) return;
+            const int axis=lines->currentIndex()-int(Lines::SectionX);
+            if (axis<0 || axis>2) return;
+            feedback->setText(addPlane(axis,trace->coordinate));
+            feedback->show();
+        });
+    }
     auto *reference = note({});
     reference->setObjectName("previewSectionReference");
     reference->setTextInteractionFlags(Qt::TextSelectableByMouse);
@@ -182,6 +203,7 @@ void addPreviewInspection(CadViewport *viewport, QDialog &dialog, QFormLayout *f
                                     : QStringLiteral("Densità delle linee per ogni famiglia"));
         scale->setVisible(mode == int(Lines::Combs) || section);
         hold->setVisible(section);
+        if (use) use->setVisible(section);
         through->setEnabled(mode != 0);
         info->setVisible(mode != 0);
         legend->setVisible(mode != 0);
@@ -200,6 +222,9 @@ void addPreviewInspection(CadViewport *viewport, QDialog &dialog, QFormLayout *f
         lines->setCurrentIndex(0);
     });
     const auto change = [=] {
+        // Il viewport invalida la traccia solo per un ricalcolo effettivo.
+        // Bloccare il confronto e animare la zebra conservano il taglio.
+        if (feedback) feedback->hide();
         ForgeCad::PreviewInspectionOptions options;
         options.zebra = zebra->isChecked();
         options.angle = float(angle->value() * (3.14159265358979323846 / 180.0));
@@ -213,7 +238,7 @@ void addPreviewInspection(CadViewport *viewport, QDialog &dialog, QFormLayout *f
             else options.sectionPercent = position->value();
         }
         if (options.section() || options.lines == Lines::Combs) options.scale = scale->value();
-        viewport->setPreviewInspection(options, [comparison, label = QPointer<QLabel>(info), keep = QPointer<QCheckBox>(hold)]
+        viewport->setPreviewInspection(options, [comparison, pin = QPointer<QPushButton>(use), label = QPointer<QLabel>(info), keep = QPointer<QCheckBox>(hold)]
                                          (const QString &message, ForgeCad::SectionTracePtr trace) {
             comparison->current = std::move(trace);
             if (label) {
@@ -221,6 +246,7 @@ void addPreviewInspection(CadViewport *viewport, QDialog &dialog, QFormLayout *f
                 // Il rapporto asincrono può sostituire una sola riga di attesa.
                 label->parentWidget()->layout()->activate();
             }
+            if (pin) pin->setEnabled(bool(comparison->current));
             if (keep) keep->setEnabled(keep->isChecked() || bool(comparison->current));
         });
     };

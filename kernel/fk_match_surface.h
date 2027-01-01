@@ -19,6 +19,7 @@ struct MatchOptions {
     double tolerance = scaledAccuracy(1e-6);
     bool regularize = false;
     bool sectionFairing = false;
+    FairingPlanes planes{};
 };
 
 struct MatchReport {

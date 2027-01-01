@@ -490,12 +490,25 @@ FK_TEST(SectionFairingMatchKeepsThirdOrder) {
         FK_CHECK(m.sections>0 && m.moved>0 && m.after<m.before && m.shift<=1.);
         FK_CHECK(m.flipsAfter<=m.flipsBefore && m.turnsAfter<=m.turnsBefore);
         FK_CHECK(r.rate<1.e-8 && r.angle<1.e-8 && r.curvature<1.e-8 && r.gap<1.e-10);
+        MatchReport cut;
+        auto guided=matchSurface(noisy,{face,moving},guide,{guide.faces().front(),fixed},
+                                 {3,false,1.,1.e-6,true,true,{{alongV?0:1,5.}}},&cut);
+        valid(guided);
+        FK_CHECK(cut.fair.planes.size()==1 && cut.fair.moved>0);
+        const auto &profile=cut.fair.planes.front();
+        FK_CHECK(profile.after<profile.before && profile.peakAfter<=profile.peakBefore);
+        FK_CHECK(profile.turnsAfter<=profile.turnsBefore && profile.flipsAfter<=profile.flipsBefore);
+        FK_CHECK(cut.rate<1.e-8 && cut.angle<1.e-8 && cut.curvature<1.e-8 && cut.gap<1.e-10);
         for (double t:{0.,.137,.5,.884,1.}) for (double q:{0.,.5,1.}) {
             Vec3 a[16],b[16];
             noisy.face(face).surface->evaluate(alongV?t:q,alongV?q:t,3,a);
             out.face(face).surface->evaluate(alongV?t:q,alongV?q:t,3,b);
-            for (int i=0;i<4;++i) for (int j=0;j<=3-i;++j)
+            Vec3 c[16];
+            guided.face(face).surface->evaluate(alongV?t:q,alongV?q:t,3,c);
+            for (int i=0;i<4;++i) for (int j=0;j<=3-i;++j) {
                 FK_CHECK(distance(a[4*i+j],b[4*i+j])<1.e-8);
+                FK_CHECK(distance(a[4*i+j],c[4*i+j])<1.e-8);
+            }
         }
     }
 }
@@ -519,4 +532,37 @@ FK_TEST(SectionFairingLimitsAndManualEdits) {
     hole.face(face).surface=plane;
     auto protectedSurface=regularizeSurface(hole,face,plane,{},.01,report,-1,false,true);
     FK_CHECK(protectedSurface==plane && !report.moved && !report.sections);
+}
+
+FK_TEST(PlaneFairingOnTrimmedFaceAndInvalidCuts) {
+    auto body=surface_fixture::patch(true);
+    auto face=body.faces().front();
+    auto s=grid(10);
+    body.face(face).surface=s;
+    FairingReport report;
+    auto same=regularizeSurface(body,face,s,{},.01,report,-1,false,true,{{1,5}});
+    FK_CHECK(same==s && !report.moved && report.planes.size()==1 && report.planes[0].pieces==2);
+    FK_CHECK(report.planes[0].before==0 && report.planes[0].after==0);
+    for (const auto &cuts:std::vector<FairingPlanes>{{{1,5},{1,15}},{{2,0}},{{3,1}},{{1,5},{1,5}},
+                                                    {{0,NAN}},FairingPlanes(maxFairingPlanes+1)}) {
+        FK_CHECK_THROWS(regularizeSurface(body,face,s,{},.01,report,-1,false,true,cuts));
+    }
+    FK_CHECK_THROWS(regularizeSurface(body,face,s,{},.01,report,-1,false,false,{{1,5}}));
+}
+
+FK_TEST(PlaneFairingMultipleCutsAndManualPole) {
+    auto body=surface_fixture::patch();
+    auto face=body.faces().front();
+    body.face(face).surface=grid(10);
+    auto noisy=editSheetPoles(body,{{4,5,{0,0,.3}}});
+    const SurfaceFacePoleChange edit{face,{{4,4,{0,0,.03}}},{}};
+    FairingReport report;
+    auto change=regularizeSurfacePoles(noisy,edit,1.e-6,.002,report,true,{{1,4},{1,6}});
+    FK_CHECK(report.planes.size()==2 && report.moved>0 && report.shift<=.0020000001);
+    for (const auto &p:report.planes) {
+        FK_CHECK(p.pieces==1 && p.after<p.before && p.peakAfter<=p.peakBefore);
+        FK_CHECK(p.turnsAfter<=p.turnsBefore && p.flipsAfter<=p.flipsBefore);
+    }
+    FK_CHECK(change.replacement->pole(4,4).z()==.03);
+    valid(editBodyFacesPoles(noisy,{change}));
 }
