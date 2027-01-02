@@ -36,3 +36,49 @@ Test in memoria TessellateTorusCentroids, TessellateTorusSmallFillet e Tessellat
 ### Scansione delle copie
 
 Tutti i 37 PRT della raccolta sono stati aperti e rigenerati senza errori nominali, con la geometria salvata disponibile dove presente. La scansione percorre tutti gli stadi con B-rep e richiede le sole facce toroidali in Bassa, Media e Alta. Il limite viene calcolato con meshDeflection sulla diagonale dell’indice delle facce. Nei 16 modelli con tori si contano 413 coppie stadio e faccia, 1 239 mesh e 4 465 826 triangoli. Zero facce fallite, zero inversioni rispetto alle normali e nessuno scarto campionato oltre il limite. Rapporti di area da 0,973230 a 1,005171. In questa raccolta EndHousing è allo stadio 13. Il file con Schizzo 8 ambiguo è una prova separata.
+
+Una verifica successiva ha individuato in Cad_Example una versione di EndHousing arrivata a Estrusione 17, con impronta iniziale c6bbcb85. Una nuova copia verificata col runner finale ha 17 lavorazioni senza errori, 16/16 variazioni ±3% valide, 138 mesh toroidali senza anomalie e volume finale 1 353 118,9881 mm³. Queste prove sono riportate separatamente per evitare di contare due volte lo stesso modello.
+
+## Filettature e variazioni
+
+Il [rapporto sulle filettature](filettatura.md) descrive i controlli di spazio, la scelta della direzione, il profilo e il formato 114. La prova filettatura_limiti ora restituisce 16 solidi validi. Per i vecchi file e i passanti curvi singoli valgono i limiti indicati nel rapporto.
+
+### Ripetizione della verifica indipendente
+
+189 prove su copie. La versione di Piastra del 2 gennaio ha impronta iniziale 471fe5f4 e Raccordo 6 da 0,4 mm. La ripetizione del CSV usa Girante_Doppia con impronta a7d96764 come specificato dal file di prova. Il controllo aggiuntivo al −3% usa la versione più recente 203a3d03. Le due esecuzioni del CSV hanno restituito identico esito riga per riga. Le 51 prove appena aperte sono state ripetute registrando anche l’esito di updateBody. In caso di rifiuto la modifica non viene applicata e il documento può restare privo di errori.
+
+| Campione | Prove | Riuscite | Con errori | Modifiche rifiutate |
+| --- | ---: | ---: | ---: | ---: |
+| Dopo ricostruzione, esclusa Piastra | 120 | 89 | 31 | 0 |
+| Appena aperto, esclusa Piastra | 38 | 34 | 3 | 1 |
+| Piastra dopo ricostruzione | 18 | 12 | 6 | 0 |
+| Piastra appena aperta | 13 | 10 | 2 | 1 |
+
+I 31 casi includono 10 guide che non incontrano una sezione di loft. In apertura i tre errori iniziano in Esercizio269, Raccordi 18 e 17, e Testata, Raccordo 7. La prova 111 su Testata è inoltre respinta. I problemi residui riguardano anche raccordi, riferimenti, spessore, riempimento e cucitura. Non sono state introdotte sostituzioni di riferimenti per vicinanza.
+
+Su Piastra le prove 78, 82, 84 e 92 si fermano a Raccordo 6. La 81 perde una selezione di Raccordo 5. La 89 perde il riferimento al bordo di Estrusione 3 nello Schizzo 3. In apertura rimangono errori per 78 e 82, mentre la 84 viene rifiutata. Una scansione locale fra +1% e +8% ha già fallito a 0,404 mm. Il raggio nominale resta 0,400 mm. Nessuna riduzione automatica del raggio.
+
+### Distanze libere al ±3%
+
+L’audit separato verifica la rigenerazione dei 37 modelli, 1 367 lavorazioni, con calcolo delle masse disabilitato. 174 modifiche su 182 senza errori, nessuna respinta. I primi errori delle otto varianti aperte sono i seguenti.
+
+- Esercizio269, Estrusione 2 e 6 al +3%, incrocio dei contorni nel Raccordo 18.
+- PompaGhisa, Estrusione 7 in entrambe le direzioni, contorno aperto per Estrusione 13. Confermato anche con il runner finale.
+- exhaustMainfold, Estrusione 3 al +3% e 14 al −3%, Raccordo 45 supera E39.
+- Valvola_recuperata, Estrusione 1 al −3% e 2 al +3%, filetto passante da 8 mm più lungo della parte disponibile. In memoria, con profondità **Tutto** sul passante M16, le 20 prove del modello riescono. I volumi nominali dei 20 stadi con corpo coincidono alle nove cifre significative stampate. La scelta sulla profondità resta dell’utente.
+
+Girante_Doppia, Estrusione 2 al −3%, zero errori appena aperta e dopo rigenerazione. Le sonde non scrivono sui documenti originali.
+
+### Ciotola
+
+La copia originale senza geometria salvata produce 43 errori. Il primo è la fine del ponte di Schizzo 3D 1, con il riferimento ambiguo `E(|f4:side.L1)`. Con i 49 corpi salvati disponibili la ricostruzione riesce. Dopo il salvataggio su un nuovo percorso e la riapertura con cache disabilitata risultano zero corpi precaricati e zero errori. È un recupero su copia e richiede ancora la geometria integra della sorgente per il primo passaggio.
+
+### Materiale locale
+
+In `forgecad-release/verifica-disegno-02-01/`, esclusa da Git, si trovano `Ciotola_rigenerata.prt`, `variazioni-02.csv`, `tori.csv`, il rapporto delle prove ±3% e gli esiti delle sonde. Nessun esempio viene versionato.
+
+## Integrazione Linux Release
+
+Compilazione completa di applicazione e test. Nella prima esecuzione nove test di workspace e revisione hanno fallito, incluso un arresto del test di recupero catalogo. Nella cartella temporanea era già presente un workspace padre in /tmp/.forgecad. La ricerca del workspace risale le directory. I dati della prova di catalogo volutamente corrotto si sono quindi trovati in uno spazio condiviso. I residui prodotti da CTest sono stati separati conservando il marcatore di workspace esistente. Resta opportuno isolare TMPDIR dai workspace reali quando si ripetono queste prove.
+
+I nove test ripetuti in una directory temporanea dedicata sono passati. La seconda esecuzione completa nello stesso ambiente isolato ha dato 340 superati e un test OpenGL saltato in modalità offscreen. Il test forgecad_overlay_uniform_tests è passato separatamente con QT_QPA_PLATFORM=xcb. Gruppo generale del kernel 743/743. Invariati i test preesistenti di geometria e i criteri di accettazione. Mappa rigenerata e verificata con --check, 1 070 file e 16 265 relazioni. Controllate le chiamate entranti e uscenti rispetto agli include. Non provati macOS, Windows o il puntamento manuale sul desktop.
