@@ -12,6 +12,7 @@
 
 #include "cad_element_names.h"
 #include "fk_classify.h"
+#include "fk_history.h"
 #include "fk_curve_algo.h"
 #include "fk_precision.h"
 #include "fk_surface_algo.h"
@@ -1680,7 +1681,7 @@ void migrateLegacySheetReferences(DocumentState &document) {
 }
 
 namespace {
-void refreshBoundary(GeometryRef &ref, const QVector<ExtrusionObject> &features) {
+void refreshBoundary(GeometryRef &ref, const QVector<ExtrusionObject> &features, bool sketchSupport = false) {
     if ((ref.kind != 3 && ref.kind != 5) || ref.index < 0 || ref.index >= features.size() ||
         ref.point.name.isEmpty() || isCompactName(ref.point.name)) return;
     const auto &source = features.at(ref.index);
@@ -1702,6 +1703,19 @@ void refreshBoundary(GeometryRef &ref, const QVector<ExtrusionObject> &features)
     } else {
         const auto face = resolveFaceReference(body,point,0.,ReferenceState::Same,&info);
         if (face.valid() && info.method == TopologyResolutionMethod::Name) {
+            // Vecchi schizzi con l'origine del piano fuori dal rifilo.
+            // La faccia deve essere già risolta per nome, mai per distanza.
+            if (sketchSupport && body.face(face).surface->type() == SurfaceType::Plane) {
+                const Vec3 old(point.x, point.y, point.z);
+                Vec3 picked = projectPoint(*body.face(face).surface, old).point;
+                const double tol = placementTolerance(picked, 0.);
+                if (classifyPointOnFace(body, face, picked, tol) == PointLocation::Outside &&
+                    (!faceInteriorPoint(body, face, picked) ||
+                     classifyPointOnFace(body, face, picked, tol) != PointLocation::Inside)) return;
+                point.x = picked.x();
+                point.y = picked.y();
+                point.z = picked.z();
+            }
             point.subshape = face.index;
             rememberFace(body,face,point);
         }
@@ -1802,7 +1816,7 @@ void refreshEdgeWitnesses(SketchObject &sketch, const QVector<ExtrusionObject> &
     visitSketchGeometryRefs(sketch, [&](GeometryRef &ref, SketchGeometryRefFamily family, int) {
         if (ref.kind == 4) refreshWitness(ref.point,ref.index,ref.featureId,features);
         else if (ref.kind == 3 || (family == SketchGeometryRefFamily::Support && sketch.supportError.isEmpty()))
-            refreshBoundary(ref,features);
+            refreshBoundary(ref,features,family == SketchGeometryRefFamily::Support);
     });
 }
 

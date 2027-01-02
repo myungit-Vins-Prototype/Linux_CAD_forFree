@@ -85,6 +85,43 @@ static void sketchSupportRegressions() {
         require(!resolveSketchSupport(ref,1,{},{islands},resolved,&error),"fra i coperchi nessuna associazione per vicinanza");
     }
 
+    {
+        auto old = sketch;
+        old.support = std::make_shared<GeometryRef>(*support);
+        old.support->point = faceReference(*base.forgeBody,top,Vec3(-10,0,4));
+        refreshEdgeWitnesses(old,{base});
+        const auto &p = old.support->point;
+        require(p.name == support->point.name && p.subshape == top.index &&
+                classifyPointOnFace(*base.forgeBody,top,Vec3(p.x,p.y,p.z),1e-9)==PointLocation::Inside &&
+                resolveSketchSupport(*old.support,1,{},{base},resolved,&error) && resolved.face == top.index,
+                "appoggio storico univoco riportato dentro il rifilo");
+        SketchObject profile;
+        for (double x : {-8.,4.})
+            profile.segments << SketchSegment{{x,2},{x+4,2}} << SketchSegment{{x+4,2},{x+4,6}}
+                             << SketchSegment{{x+4,6},{x,6}} << SketchSegment{{x,6},{x,2}};
+        ExtrusionObject split;
+        split.featureId=192;
+        split.sketchIndex=0;
+        split.distance=5;
+        buildGeometry(split,0,{profile},{});
+        require(bool(split.forgeBody),"appoggio diviso lontano dall'origine");
+        for (int x : {-6,6}) {
+            FaceHit hit;
+            require(forgePickFace(*split.forgeBody,{float(x-1),4,7},{1,0,-2},hit) && hit.planar &&
+                    distance(Vec3(hit.point[0],hit.point[1],hit.point[2]),Vec3(x,4,5))<1e-12,
+                    "punto cliccato con raggio obliquo su ciascun frammento");
+            auto &ref = *old.support;
+            ref.featureId=192;
+            ref.point=faceReference(*split.forgeBody,FaceId(hit.face),Vec3(hit.point[0],hit.point[1],hit.point[2]));
+            require(ref.point.edgeIdentity && resolveSketchSupport(ref,1,{},{split},resolved,&error)
+                    && resolved.face==hit.face,"il clic distingue le facce omonime");
+            ref.point=faceReference(*split.forgeBody,FaceId(hit.face),Vec3(0,0,5));
+            refreshEdgeWitnesses(old,{split});
+            require(!old.support->point.edgeIdentity && !resolveSketchSupport(*old.support,1,{},{split},resolved,&error),
+                    "appoggio storico ambiguo non riassegnato");
+        }
+    }
+
     // Due coperchi omonimi contrapposti. Il punto e' molto piu'
     // vicino a quello inferiore, ma lo schizzo era rivolto verso +Z.
     {

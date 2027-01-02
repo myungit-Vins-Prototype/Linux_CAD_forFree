@@ -3176,9 +3176,12 @@ bool forgePickFace(const Body &body, const QVector3D &origin, const QVector3D &d
         if (face.surface->type() == SurfaceType::Plane) {
             const Frame3 &frame = static_cast<const Plane &>(*face.surface).frame();
             const Vec3 normal = face.sense ? frame.zDir() : -frame.zDir();
+            const Vec3 picked = Vec3(origin.x(), origin.y(), origin.z())
+                              + t * Vec3(direction.x(), direction.y(), direction.z());
+            const Vec3 projected = picked - dot(picked - frame.origin(), normal) * normal;
             hit.planar = true;
             for (int k = 0; k < 3; ++k) {
-                hit.point[k] = frame.origin()[k];
+                hit.point[k] = projected[k];
                 hit.normal[k] = normal[k];
             }
         }
