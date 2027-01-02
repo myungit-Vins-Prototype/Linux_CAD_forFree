@@ -261,6 +261,69 @@ FK_TEST(TessellatePolesAndTori) {
     }
 }
 
+FK_TEST(TessellateTorusSmallFillet) {
+    const auto profile = buildProfile({lineSegment({34,0},{37.5,0}),arcSegment({34,0},3.5,0,kHalfPi),
+        lineSegment({34,3.5},{34,0})},1e-9);
+    const auto body = makeRevolution(Frame3(),profile.regions.at(0));
+    TessellationOptions t;
+    t.angle = .5;
+    t.deflection = 12.717;
+    for (auto f : body.faces())
+        if (body.face(f).surface->type() == SurfaceType::Torus) t.faces.push_back(f);
+    const auto mesh = tessellate(body,t);
+    FK_CHECK(!mesh.failedFaces && mesh.faces.size() == 1);
+    const double area = faceArea(body,t.faces.at(0));
+    FK_CHECK_NEAR(measure(body,mesh,t.deflection).area,area,.02*area);
+}
+
+FK_TEST(TessellateTorusCentroids) {
+    const double r = 2.2, R = .825, v = 1.2;
+    const Vec2 end(R+r*std::cos(v),r*std::sin(v));
+    const auto profile = buildProfile({lineSegment({R,0},{R+r,0}),arcSegment({R,0},r,0,v),
+        lineSegment(end,{R,end.y()}),lineSegment({R,end.y()},{R,0})},1e-9);
+    const auto body = makeRevolution(Frame3(),profile.regions.at(0));
+    TessellationOptions t;
+    t.angle = .25;
+    t.deflection = .0188;
+    for (auto f : body.faces())
+        if (body.face(f).surface->type() == SurfaceType::Torus) t.faces.push_back(f);
+    const auto mesh = tessellate(body,t);
+    FK_CHECK(!mesh.failedFaces && mesh.faces.size() == 1);
+    const auto &m = mesh.faces.at(0);
+    const auto &surface = *body.face(m.face).surface;
+    for (const auto &tri : m.triangles) {
+        const Vec3 center = (m.points[tri[0]]+m.points[tri[1]]+m.points[tri[2]]) / 3.;
+        FK_CHECK(projectPoint(surface,center).distance <= t.deflection);
+    }
+}
+
+FK_TEST(TessellateNarrowTorusStrip) {
+    const double v = .7954;
+    const Vec2 end(77+3*std::cos(v),3*std::sin(v));
+    const auto profile = buildProfile({lineSegment({77,0},{80,0}),arcSegment({77,0},3,0,v),
+        lineSegment(end,{77,end.y()}),lineSegment({77,end.y()},{77,0})},1e-9);
+    const auto body = makeRevolution(Frame3(),profile.regions.at(0));
+    TessellationOptions t;
+    for (auto f : body.faces())
+        if (body.face(f).surface->type() == SurfaceType::Torus) t.faces.push_back(f);
+    FK_CHECK(t.faces.size() == 1);
+    const FaceId face = t.faces.at(0);
+    const auto &surface = *body.face(face).surface;
+    const double area = faceArea(body,face);
+    for (double angle : {.5,.25,.1}) {
+        t.angle = angle;
+        t.deflection = 3.64*angle*angle;
+        auto mesh = tessellate(body,t);
+        FK_CHECK(!mesh.failedFaces && mesh.faces.size() == 1);
+        FK_CHECK_NEAR(measure(body,mesh,t.deflection).area,area,.02*area);
+        const auto &m = mesh.faces.at(0);
+        for (const auto &tri : m.triangles) for (int i=0; i<3; ++i) {
+            const Vec3 center = .5*(m.points[tri[i]]+m.points[tri[(i+1)%3]]);
+            FK_CHECK(projectPoint(surface,center).distance <= t.deflection);
+        }
+    }
+}
+
 FK_TEST(TessellateTorusLevelPockets) {
     const Vec3 z(0,0,1), x(1,0,0);
     const auto profile = buildProfile({lineSegment({100.5,0},{122,0}),

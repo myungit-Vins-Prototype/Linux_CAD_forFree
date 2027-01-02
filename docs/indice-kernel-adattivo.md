@@ -527,3 +527,5 @@ Quattro cicli completi sul 2550 in Vulkan. Nelle due misure CPU, conteggi e scel
 ## 2 gennaio · Tori rifilati
 
 [Diagnosi e verifiche](disegno-02-01.md). In fk_tessellate la triangolazione toroidale verifica completezza e verso prima di raffinare. Il controllo aggiuntivo di tutti i vertici sulle diagonali interviene solo in recupero.
+
+Il raggio minore limita il campionamento dei bordi di entrambe le facce incidenti. Il raffinamento controlla la rotazione della normale anche sui lati interni corti del toro. Alla convergenza divide i triangoli il cui baricentro supera la freccia. Oltre il 5% di scarto rispetto all’area integrata la faccia viene segnalata in failedFaces. Nessuna variazione delle tolleranze della B-rep.

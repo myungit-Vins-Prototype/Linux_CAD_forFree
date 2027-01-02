@@ -2,6 +2,7 @@
 
 #include "fk_bspline.h"
 #include "fk_cancel.h"
+#include "fk_mass.h"
 
 #include <algorithm>
 #include <cmath>
@@ -1781,8 +1782,11 @@ void FaceTessellator::refine() {
                 candidates.push_back({length, edge, deferred});
                 continue;
             }
+            // Un raccordo toroidale può essere più piccolo della freccia
+            // globale. Una corda corta può ancora coprire un quarto di giro.
             if (length <= 0.5 * options_.deflection
-                && (options_.maxEdgeLength <= 0.0 || length <= options_.maxEdgeLength)) {
+                && (options_.maxEdgeLength <= 0.0 || length <= options_.maxEdgeLength)
+                && (surface_.type() != SurfaceType::Torus || angleBetween(normals_[a],normals_[b]) <= options_.angle)) {
                 accepted.insert(edge);
                 continue;
             }
@@ -1799,7 +1803,7 @@ void FaceTessellator::refine() {
             faces.push_back({int(t), samples.size()});
             samples.push_back((uv_[std::size_t(tri[0])] + uv_[std::size_t(tri[1])] + uv_[std::size_t(tri[2])]) / 3.0);
         }
-        if (samples.empty() && candidates.empty()) break;
+        if (samples.empty() && candidates.empty() && surface_.type() != SurfaceType::Torus) break;
         evaluateBatch(samples, evaluated, evaluatedNormals);
         const auto evaluatedNormal = [&](std::size_t i) {
             return evaluatedNormals.empty() ? Vec3() : evaluatedNormals[i];
@@ -1842,6 +1846,22 @@ void FaceTessellator::refine() {
             const Vec3 n = cross(b - a, d - a);
             const double length = norm(n);
             if (length > 0.0 && std::fabs(dot(evaluated[face.second] - a, n)) / length > options_.deflection) centroids.push_back(face);
+        }
+        // Anche quando tutte le corde rispettano la freccia, la doppia
+        // curvatura del toro può dare uno scarto maggiore dentro la faccia.
+        // Verifica il baricentro 3D alla convergenza, prima di uscire.
+        if (candidates.empty() && centroids.empty() && surface_.type() == SurfaceType::Torus) {
+            samples.clear();
+            for (std::size_t t = 0; t < triangles_.size(); ++t) {
+                const auto &tri = triangles_[t];
+                if (t % 1024 == 0) cancellationPoint();
+                const Vec3 center = (points_[tri[0]] + points_[tri[1]] + points_[tri[2]]) / 3.;
+                SurfaceProjection projection;
+                if (projectPointWithin(surface_,center,options_.deflection,projection)) continue;
+                centroids.push_back({int(t),samples.size()});
+                samples.push_back((uv_[tri[0]] + uv_[tri[1]] + uv_[tri[2]]) / 3.);
+            }
+            if (!samples.empty()) evaluateBatch(samples,evaluated,evaluatedNormals);
         }
         if (candidates.empty() && centroids.empty()) break;
         std::sort(candidates.begin(), candidates.end(), [](const Candidate &a, const Candidate &b) {
@@ -1985,6 +2005,14 @@ FaceMesh FaceTessellator::run(bool keepParameters) {
         triangulate(polygons, box.center());
     }
     refine();
+    if (surface_.type() == SurfaceType::Torus) {
+        double area = 0.;
+        for (const auto &t : triangles_)
+            area += .5 * norm(cross(points_[t[1]]-points_[t[0]], points_[t[2]]-points_[t[0]]));
+        const double exact = faceArea(body_, faceId_, 1e-8);
+        if (!(exact > 0. && std::abs(area - exact) <= .05 * exact))
+            throw std::domain_error("tessellate: area toroidale incoerente");
+    }
 
     FaceMesh mesh;
     mesh.face = faceId_;
@@ -2305,7 +2333,26 @@ static Tessellation tessellateImpl(const Body &input, const TessellationOptions 
         if (!edge.curve || e.index < 0 || std::size_t(e.index) >= selectedEdges.size()
             || !selectedEdges[std::size_t(e.index)]) continue;
         std::vector<double> &samples = edgeSamples[std::size_t(e.index)];
-        samples = sampleEdge(*edge.curve, edge.range, options);
+        // Il raffinamento interno non divide i lati fissi. Su un toro
+        // sottile la freccia globale può essere grande quanto la striscia.
+        // Limitala alla freccia dell'arco meridiano per l'angolo richiesto.
+        // Considera anche la faccia esclusa da una selezione parziale.
+        double deflection = options.deflection;
+        for (auto fin : {edge.forward,edge.backward}) {
+            if (!fin.valid() || !body.fin(fin).loop.valid()) continue;
+            const auto &s = body.face(body.finFace(fin)).surface;
+            if (!s || s->type() != SurfaceType::Torus || !(options.angle > 0.)) continue;
+            const double r = static_cast<const ToroidalSurface &>(*s).minorRadius();
+            const double sine = std::sin(.25 * std::min(kPi,options.angle));
+            deflection = std::min(deflection, 2*r*sine*sine);
+        }
+        if (deflection < options.deflection) {
+            TessellationOptions local;
+            local.angle = options.angle;
+            local.maxEdgeLength = options.maxEdgeLength;
+            local.deflection = deflection;
+            samples = sampleEdge(*edge.curve, edge.range, local);
+        } else samples = sampleEdge(*edge.curve, edge.range, options);
         // Una curva con freccia sotto la deflessione diventa la sua corda: in
         // un loop di un segmento e di un arco poco curvo (le facce sottili
         // degli STEP) il poligono avrebbe area nulla e la faccia non si
