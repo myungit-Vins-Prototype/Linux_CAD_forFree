@@ -43,6 +43,39 @@
         }
     }
 
+    static void threadClearanceChecks() {
+        using namespace ForgeCad;
+        using namespace Kernel;
+        ThreadParameters p;
+        p.throughHole = true;
+        p.nominalDiameter = 6;
+        p.pitch = 1;
+        QString error, notice;
+        const auto disk = makeCylinder(Frame3(),20,20);
+        for (double r : {1.,3.}) {
+            std::vector<EdgeId> rim;
+            for (auto e : disk.edgeIds()) {
+                const auto &edge = disk.edge(e);
+                if (edge.curve->type() == CurveType::Circle && edge.curve->point(edge.range.lo).z()==20)
+                    rim.push_back(e);
+            }
+            const auto body = publishBody(blendEdges(disk,rim,r,false));
+            for (auto f : body->faceIds())
+                if (body->face(f).surface->type()==SurfaceType::Plane &&
+                    projectPoint(*body->face(f).surface,Vec3(0,0,20)).distance<1e-9)
+                    p.face = faceReference(*body,f,{0,0,20});
+            const auto result = forgeThread(body,p,&error,nullptr,&notice);
+            require(result && checkBody(*result).empty() && notice.isEmpty(),"M6 lontano dal raccordo toroidale");
+        }
+        const auto box = publishBody(makeBox(Frame3(),40,40,20));
+        for (auto f : box->faceIds())
+            if (projectPoint(*box->face(f).surface,Vec3(3.01,20,20)).distance<1e-9)
+                p.face = faceReference(*box,f,{3.01,20,20});
+        require(forgeThread(box,p,&error,nullptr,&notice) && !notice.isEmpty(),"parete da 0,01 mm valida con avviso");
+        p.face.x=3.;
+        require(!forgeThread(box,p,&error),"contatto con il bordo respinto");
+    }
+
     static void threadCenterChecks() {
         using namespace ForgeCad;
         using namespace ForgeCad::Kernel;
@@ -604,6 +637,7 @@
 
     static void threadEdges(bool gl) {
         if (qEnvironmentVariableIsSet("FORGECAD_THREAD_BENCH")) benchmarkThreads();
+        threadClearanceChecks();
         threadCenterChecks();
         associativeThreadChecks();
         wholeThreadChecks();

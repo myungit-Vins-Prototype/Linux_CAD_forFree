@@ -6,6 +6,8 @@
 #include "cad_snap.h"
 #include "cad_topology_ref.h"
 #include "fk_body_check.h"
+#include "fk_boolean.h"
+#include "fk_revolve.h"
 #include "fk_bspline_surface.h"
 #include "fk_cancel.h"
 #include "fk_classify.h"
@@ -142,12 +144,16 @@ bool clearSpan(const Body &body, FaceId f, const Vec3 &a, const Vec3 &b, double 
     const double half = distance(a,b)*.5;
     const double margin = booleanConnectionTolerance();
     const double limit = std::hypot(half,std::max(ra,rb)) + margin;
-    const auto projection = projectPoint(surface,mid);
-    if (projection.distance > limit) return true;
+    SurfaceProjection projection;
+    if (!projectPointWithin(surface,mid,limit,projection)) return true;
     double d = projection.distance;
     // Su piano, cilindro e sfera il minimo interno è la proiezione
     // ortogonale. Se cade fuori dalla faccia il minimo è sul bordo.
     if (classifyPointOnFace(body,f,projection.point,margin) == PointLocation::Outside) {
+        // Su tori, coni e spline può esistere un secondo minimo
+        // interno al rifilo. Non sostituirlo con la distanza dai bordi.
+        if (surface.type() != SurfaceType::Plane && surface.type() != SurfaceType::Cylinder
+            && surface.type() != SurfaceType::Sphere) return false;
         d = distanceToFaceBoundary(body,f,mid);
         if (d > limit) return true;
     }
@@ -156,7 +162,36 @@ bool clearSpan(const Body &body, FaceId f, const Vec3 &a, const Vec3 &b, double 
     return clearSpan(body,f,a,mid,ra,r,budget) && clearSpan(body,f,mid,b,r,rb,budget);
 }
 
+// Il medesimo ingombro della verifica rapida, incluse le due eventuali
+// punte. La sezione della booleana conserva la provenienza delle facce.
+bool clearBySection(const Body &body, const HelixBase &base, double outer, double before, double after,
+                    const std::vector<FaceId> &uncertain) {
+    std::vector<Vec2> profile{{0,-before}};
+    if (before) profile.push_back({base.radius,0});
+    profile.push_back({outer,0});
+    profile.push_back({outer,base.length});
+    if (after) profile.push_back({base.radius,base.length});
+    profile.push_back({0,base.length+after});
+    ProfileRegion region;
+    for (std::size_t i=0; i<profile.size(); ++i) {
+        const auto d = profile[(i+1)%profile.size()]-profile[i];
+        if (norm(d)>0.) region.outer.segments.push_back({std::make_shared<Line<2>>(profile[i],d),{0,norm(d)}});
+    }
+    const auto tool = makeRevolution(Frame3(base.origin,base.axis,base.xRef),region);
+    for (const auto &hit : bodySectionCurvesWithOrigins(body,tool))
+        if (std::find(uncertain.begin(),uncertain.end(),hit.firstFace) != uncertain.end()) return false;
+    // Anche una faccia interamente contenuta non genera curve di sezione.
+    const SolidClassifier classify(tool,booleanConnectionTolerance());
+    for (auto face : uncertain) {
+        Vec3 point;
+        if (!faceInteriorPoint(body,face,point) || classify.classify(point) != PointLocation::Outside) return false;
+    }
+    return true;
+}
+
 bool clearEnvelope(const Body &body, FaceId side, HelixBase base, double outer, const End ends[2]) {
+    const auto bore = base;
+    std::vector<FaceId> uncertain;
     const auto axis = base.axis;
     const double margin = booleanConnectionTolerance();
     const auto start = base.origin, endPoint = start+base.length*axis;
@@ -199,14 +234,18 @@ bool clearEnvelope(const Body &body, FaceId side, HelixBase base, double outer, 
             if (norm(d0+u*diff) > outer + c.radius() + margin) continue;
         }
         if (!bounds.overlaps(faceBox(body,f))) continue;
-        if (s.type() != SurfaceType::Plane && s.type() != SurfaceType::Cylinder
-            && s.type() != SurfaceType::Sphere) return false;
+        const bool simple = s.type() == SurfaceType::Plane || s.type() == SurfaceType::Cylinder
+                         || s.type() == SurfaceType::Sphere;
+        const bool projectable = simple || s.type() == SurfaceType::Torus || s.type() == SurfaceType::Cone
+                               || s.type() == SurfaceType::BSpline;
         int budget = 128;
-        if (!clearSpan(body,f,start,endPoint,outer,outer,budget)
-            || (before && !clearSpan(body,f,base.origin,start,0,base.radius,budget))
-            || (after && !clearSpan(body,f,endPoint,endPoint+after*axis,base.radius,0,budget))) return false;
+        if (projectable && clearSpan(body,f,start,endPoint,outer,outer,budget)
+            && (!before || clearSpan(body,f,base.origin,start,0,base.radius,budget))
+            && (!after || clearSpan(body,f,endPoint,endPoint+after*axis,base.radius,0,budget))) continue;
+        if (simple && budget >= 0) return false;
+        uncertain.push_back(f);
     }
-    return true;
+    return uncertain.empty() || clearBySection(body,bore,outer,before,after,uncertain);
 }
 
 // Anche più archi possono delimitare un unico imbocco. Tutti devono
@@ -271,6 +310,11 @@ struct Splice {
     std::vector<HistoryLink> origins[3];
     HistoryLink generated;
     DeclaredAliases labels;
+    bool thinWall = false;
+    void warn(QString *notice) const {
+        if (notice && thinWall)
+            *notice = QStringLiteral("Parete sottile. Verifica lo spazio intorno al filetto entro un quarto di passo.");
+    }
     std::map<int,int> originalFaces;
 
     int vertex(const Vec3 &p) {
@@ -448,7 +492,7 @@ static bool appendThread(Splice &out, const ForgeBody &body, const ThreadFaceInf
                          const ThreadParameters &p, double length, double depth, double half);
 
 ForgeBody drillThread(const ForgeBody &body, const ThreadFaceInfo &info, HelixBase base, const ThreadParameters &p,
-                      const SketchObject *pointSketch) {
+                      const SketchObject *pointSketch, QString *notice) {
     if (pointSketch && norm(cross(sketchAxes(*pointSketch).zDir(),base.axis)) > angularResolution())
         throw std::domain_error("lo schizzo non è sul piano di foratura");
     if (p.standard != 0 || !(p.nominalDiameter > 0) || !std::isfinite(p.nominalDiameter))
@@ -519,14 +563,17 @@ ForgeBody drillThread(const ForgeBody &body, const ThreadFaceInfo &info, HelixBa
     }
     auto result = out.finish(body);
     if (!result) throw std::domain_error("controllo del solido filettato non superato");
+    out.warn(notice);
     return result;
 }
 
 ForgeBody directThread(const ForgeBody &body, const ThreadFaceInfo &face, const HelixBase &base,
-                       const ThreadParameters &p, double length, double depth, double half) {
+                       const ThreadParameters &p, double length, double depth, double half, QString *notice) {
     Splice out;
     if (!appendThread(out,body,face,base,p,length,depth,half)) return {};
-    return out.finish(body);
+    auto result = out.finish(body);
+    if (result) out.warn(notice);
+    return result;
 }
 
 static bool appendThread(Splice &out, const ForgeBody &body, const ThreadFaceInfo &face, const HelixBase &base,
@@ -546,7 +593,9 @@ static bool appendThread(Splice &out, const ForgeBody &body, const ThreadFaceInf
                 norm(cross(static_cast<const Plane&>(s).frame().zDir(),base.axis)) > angularResolution())
                 throw std::domain_error("il foro passante richiede un piano di uscita parallelo");
             const auto center = base.origin + (k*base.length)*base.axis;
-            if (distanceToFaceBoundary(*body,ends[k].cap,center) <= outer+booleanConnectionTolerance()) return {};
+            const double wall = distanceToFaceBoundary(*body,ends[k].cap,center) - outer;
+            if (wall <= booleanConnectionTolerance()) return {};
+            if (wall < .25*p.pitch) out.thinWall = true;
         }
         if (cone) ends[1].tip = p.tipAngle*kPi/360;
         if (!clearEnvelope(*body,side,base,outer,ends)) return {};
@@ -558,6 +607,15 @@ static bool appendThread(Splice &out, const ForgeBody &body, const ThreadFaceInf
             || distance(ends[1].center,base.origin+base.length*base.axis) > linearResolution()) return false;
         if (!clearEnvelope(*body,side,base,outer,ends))
             throw std::domain_error("spazio insufficiente o non verificabile intorno al filetto o alla punta. Controlla diametro e pareti vicine");
+    }
+    // Un quarto di passo è solo una soglia di avviso. Il diametro
+    // nominale è già stato verificato con le tolleranze del kernel.
+    if (!out.thinWall && face.internal) {
+        try {
+            out.thinWall = !clearEnvelope(*body,side,base,outer+.25*p.pitch,ends);
+        } catch (const std::logic_error &) {
+            out.thinWall = true;
+        }
     }
     int caps[2] = {-1,-1};
     if (out.faces.empty()) {

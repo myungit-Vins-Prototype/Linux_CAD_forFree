@@ -1890,7 +1890,7 @@ ForgeBody forgeThread(const ForgeBody &baseBody, const ThreadParameters &paramet
     return forgeThread(baseBody,parameters,error,nullptr);
 }
 
-ForgeBody forgeThread(const ForgeBody &baseBody, const ThreadParameters &parameters, QString *error, const SketchObject *pointSketch) {
+ForgeBody forgeThread(const ForgeBody &baseBody, const ThreadParameters &parameters, QString *error, const SketchObject *pointSketch, QString *notice) {
     if (wholeThreadSketch(parameters)) {
         setError(error,QStringLiteral("Risolvi prima i punti dello schizzo."));
         return nullptr;
@@ -1914,7 +1914,7 @@ ForgeBody forgeThread(const ForgeBody &baseBody, const ThreadParameters &paramet
         if (info.planar) {
             if (parameters.legacySweep || !(parameters.holeDepth > 0 || parameters.throughHole))
                 throw std::domain_error("scegli il centro del foro e la sua profondità");
-            return drillThread(baseBody,info,base,parameters,pointSketch);
+            return drillThread(baseBody,info,base,parameters,pointSketch,notice);
         }
         if (parameters.holeDepth > 0 || parameters.throughHole)
             throw std::domain_error("il piano di foratura non è più disponibile");
@@ -1974,7 +1974,7 @@ ForgeBody forgeThread(const ForgeBody &baseBody, const ThreadParameters &paramet
         if ((!parameters.legacySweep || pilot) && !info.conical && parameters.standard <= 3) {
             const double half = depth * std::tan(0.5 * angle * kPi / 180.0);
             try {
-                if (auto result = directThread(baseBody, info, base, parameters, length, depth, half)) return result;
+                if (auto result = directThread(baseBody, info, base, parameters, length, depth, half, notice)) return result;
             } catch (const std::logic_error &) {
                 // Il rifilo locale non e' riuscito. La booleana resta possibile
                 // soltanto quando non deve ridimensionare anche il foro.

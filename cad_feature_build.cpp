@@ -540,7 +540,7 @@ void buildGeometryImpl(ExtrusionObject &body, int index, const QVector<SketchObj
                 return;
             }
             const auto *source = whole ? &sketches.at(parameters.centers.first().source.index) : nullptr;
-            body.forgeBody = ForgeCad::forgeThread(base->forgeBody, parameters, &body.error, source);
+            body.forgeBody = ForgeCad::forgeThread(base->forgeBody, parameters, &body.error, source, &body.notice);
             body.solid = hasGeometry(body);
             return;
         }

@@ -124,3 +124,11 @@ QT_QPA_PLATFORM=offscreen FORGECAD_THREAD_BENCH=1 forgecad-release/forgecad_view
 ```
 
 Le righe `thread` indicano pezzo, modalità, millisecondi di costruzione e millisecondi di triangolazione a qualità 1. La modalità 0 usa lo sweep storico, la 1 il nuovo profilo sulla faccia originale, la 2 il nuovo profilo con preforo automatico 6H. Il caso `centro` comprende la creazione del foro passante da un punto. Un passaggio di riscaldamento è escluso per ogni modalità. Le misure riguardano il calcolo locale senza i tempi di selezione, attesa dell’anteprima, ricostruzione delle funzioni successive o disegno a schermo.
+
+## Spazio attorno al preforo, 2 gennaio
+
+La verifica dell’ingombro usa la proiezione anche su toro, cono e superficie B-spline. Se il punto cade fuori dal rifilo di queste superfici o la suddivisione non conclude, si interseca il corpo con l’inviluppo di rivoluzione, comprese le punte. Le curve della sezione conservano la provenienza delle facce. Un punto interno controlla anche le facce contenute senza intersezioni. Le tolleranze geometriche sono invariate.
+
+Il secondo controllo allarga solo il volume di prova di un quarto di passo. È una soglia di avviso scelta per segnalare pareti sottili o spazio aggiuntivo non dimostrato. Non è un criterio di resistenza. La segnalazione passa per l’avviso della lavorazione.
+
+Linux Release, filettatura_limiti su D40×20 con M6×1. Sul disco vivo e sui raccordi R1 e R3 il foro asporta 443,455 mm³. Sul raccordato R3 con preforo Ø5 e adeguamento automatico a Ø5,035 asporta 50,756 mm³. Solidi validi anche sui residui 0,50, 0,10 e 0,01 mm. Copia Girante_Doppia con Estrusione 2 al 97%, zero errori sia dopo rigenerazione sia appena aperta.

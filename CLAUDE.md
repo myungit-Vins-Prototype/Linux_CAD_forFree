@@ -86,7 +86,7 @@ ctest --test-dir forgecad-release --output-on-failure
 
 ## Interventi recenti
 
-02/01 [Disegno](docs/disegno-02-01.md). Storyboard 68c481b, 3CT. cad_forge e cad_topology_ref, test_sketch_support. Clic proiettato, punto interno solo dopo risoluzione per nome. EndHousing F0/F1, riapertura e ±10% OK, appoggio ambiguo da scegliere. fk_tessellate, F52 278/290 triangoli iniziali, recupero diagonali. 40/40 OK, 16K.
+02/01 [Disegno](docs/disegno-02-01.md). Storyboard 68c481b, 3CT. cad_forge e cad_topology_ref, test_sketch_support. Clic proiettato, punto interno solo dopo risoluzione per nome. EndHousing F0/F1, riapertura e ±10% OK, appoggio ambiguo da scegliere. fk_tessellate, F52 278/290 triangoli iniziali, recupero diagonali. 40/40 OK, 16K, 37 PRT OK. cad_thread, cad_feature_build, cad_forge e test_thread_edges, proiezioni e sezione esatta. M6 R1/R3 e Girante E2− OK. Avviso a ¼ passo.
 
 02/01 [Storyboard](docs/storyboard-history.md). Ricerca, gruppi per tipo/usi, riordino solo in cronologia completa. Linux 33CT+3, larghezza e filtri 9+3 e 9 CT. Frecce Qt impilate sulla seconda riga accanto al filtro. QStyleOptionViewItem per tema scuro. App e runner Release Linux, 9 CT e 54×6 offscreen 100–200%, mappa OK. Mouse e altri OS da provare.
 
@@ -102,10 +102,6 @@ ctest --test-dir forgecad-release --output-on-failure
 
 31/12 [Filettatura](docs/filettatura.md). cad_thread, cad_forge e dialogs. Preforo su cilindri con punta coassiale e bordi ad archi. Proiezione sulle facce rifilate dopo i box sovrapposti. Copia PompaGhisa, Ø6,8 → M8×1,25 su 4 fori, 12 mm e intero, due versi, solido e mesh 16/16 OK, 6,89 ms mediana calcolo. Linux Release app e runner, 39/39 CTest, Qt offscreen, angolo e volume, interferenze respinte, PRT senza cache e mappa OK. STEP quote OK, ΔV da +0,131 a +0,140 mm³. Esclusi tagli trasversali e svasature aperte.
 
-30/12 [Piano e Loft](docs/piano-loft-pannelli.md). Inverti, quote in vista, snap associativo. Loft da Sezioni, intero, tratto o catena (112). Passo attivo, immagini in cima 150 px. Linux Release app e runner, Qt offscreen 114 OK al 100% e 150%. Mappa OK. CTest 124/124 alla ripetizione, un primo errore di chiusura pannello non riprodotto. Hardware e altri OS non provati. Integrazione 8c4668c 35/35, 33 PRT, 149/154. 150% OK Full HD, limite 533 px. 269 esterno R18 12/14.
-
-30/12 [219](docs/regressioni-219.md) [±3%](docs/varianti-prt.md) [G/O](docs/ultimi-prt.md) [12](docs/dodici-variazioni.md) 149/154 716K 20CT. [R18](docs/raccordo-18.md) 112/113 33/33 147/154 R1, R0,8 OK 717K 10CT. 31/12 Valutazione sui rapporti, senza nuovi test. In 16/33 PRT la stessa lavorazione assorbe >50% in entrambe le build. Verificare intento dopo modifica.
-
-[Verifiche 29/12](docs/history/claude-prima-appoggi-02-01.md). [Smusso e Raggio](docs/history/claude-prima-storyboard-01-01.md). [Stress e tagli](docs/history/claude-prima-verifica-01-01.md). [Dividi, Loft e conchiglia](docs/history/claude-prima-prestazioni-31.md). [Frecce, CI e pacchetti](docs/history/claude-frecce-ci-2026-12-31.md). [Filettatura e aree](docs/history/claude-prima-piani-2026-12-30.md). [Verso 24/12](docs/history/claude-prima-219-2026-12-30.md). [Stabilità, Bottle2, velocità, collettore, assiemi e rendering 13–24/12](docs/history/claude-prima-divisione-2026-12-25.md).
+[Piano, Loft e 219](docs/history/claude-prima-filettatura-02-01.md). [Verifiche 29/12](docs/history/claude-prima-appoggi-02-01.md). [Smusso e Raggio](docs/history/claude-prima-storyboard-01-01.md). [Stress e tagli](docs/history/claude-prima-verifica-01-01.md). [Dividi, Loft e conchiglia](docs/history/claude-prima-prestazioni-31.md). [Frecce, CI e pacchetti](docs/history/claude-frecce-ci-2026-12-31.md). [Filettatura e aree](docs/history/claude-prima-piani-2026-12-30.md). [Verso 24/12](docs/history/claude-prima-219-2026-12-30.md). [Stabilità, Bottle2, velocità, collettore, assiemi e rendering 13–24/12](docs/history/claude-prima-divisione-2026-12-25.md).
 [Anteprime e verifiche fino al 12/12](docs/history/claude-anteprime-2026-12-22.md).
 [Verifiche di novembre](docs/history/claude-verifiche-novembre-2026.md).

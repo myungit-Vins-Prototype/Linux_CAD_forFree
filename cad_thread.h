@@ -37,10 +37,10 @@ QString resolveThreadCenters(ThreadParameters &parameters, int owner, const QVec
                              const QVector<ExtrusionObject> &bodies);
 bool threadPlaneInfo(const Kernel::Body &body, const EdgePoint &point, ThreadFaceInfo &info, HelixBase &base);
 ForgeBody drillThread(const ForgeBody &body, const ThreadFaceInfo &info, HelixBase base, const ThreadParameters &p,
-                      const SketchObject *pointSketch);
-ForgeBody forgeThread(const ForgeBody &base, const ThreadParameters &parameters, QString *error, const SketchObject *pointSketch);
+                      const SketchObject *pointSketch, QString *notice = nullptr);
+ForgeBody forgeThread(const ForgeBody &base, const ThreadParameters &parameters, QString *error, const SketchObject *pointSketch, QString *notice = nullptr);
 
 // Restituisce nullptr se non e' dimostrata la separazione dal resto del pezzo.
 ForgeBody directThread(const ForgeBody &body, const ThreadFaceInfo &face, const HelixBase &base,
-                       const ThreadParameters &parameters, double length, double depth, double halfWidth);
+                       const ThreadParameters &parameters, double length, double depth, double halfWidth, QString *notice = nullptr);
 }
