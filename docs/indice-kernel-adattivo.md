@@ -523,3 +523,7 @@ Quattro cicli completi sul 2550 in Vulkan. Nelle due misure CPU, conteggi e scel
 [Metodo, misure e verifiche](distribuzione-219.md). Su SurfaceModellingExample219 senza cache, due aperture per versione su Linux. Geometria selezionabile in 82,70 s contro 96,87 s. Picco RSS medio 3455,43 MiB contro 3828,48 MiB. Identiche le firme dei corpi e delle mesh.
 
 **Stato dell’indice.** Misurata la priorità 8 e integrate 9A, 9B, 9C, 9D, 10, 11, 12, 13, 14, 15 e 16. Completati i sette interventi e le estensioni su assiemi, mesh, pagine e transizioni grafiche. Restano prioritari i due punti fuori tolleranza su Applicatore Mac, la build Windows completa con Qt e bgfx, la regressione Windows e il 2550 sul percorso Direct3D. Restano da approfondire il comportamento OpenGL su altre GPU e la stabilità del pan e dello spessore dei bordi in Vulkan. Analizzare il picco dell’ultimo lotto in Alta e la variabilità della RAM in Bassa su altre configurazioni e sessioni più lunghe.
+
+## 2 gennaio · Tori rifilati
+
+[Diagnosi e verifiche](disegno-02-01.md). In fk_tessellate la triangolazione toroidale verifica completezza e verso prima di raffinare. Il controllo aggiuntivo di tutti i vertici sulle diagonali interviene solo in recupero.

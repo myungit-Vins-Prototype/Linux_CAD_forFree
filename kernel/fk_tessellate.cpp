@@ -35,6 +35,7 @@ struct EarNode {
 
 class EarCut {
 public:
+    explicit EarCut(bool checkDiagonal = false) : checkDiagonal_(checkDiagonal) {}
     std::vector<std::array<int, 3>> triangles;
 
     void run(const std::vector<Vec2> &outer, const std::vector<std::vector<Vec2>> &holes) {
@@ -60,6 +61,7 @@ public:
     }
 
 private:
+    bool checkDiagonal_;
     std::deque<EarNode> nodes_;
 
     // Area con segno del triangolo: positiva se p, q, r girano in senso antiorario.
@@ -167,7 +169,13 @@ private:
         for (const EarNode *p = c->next; p != a; p = p->next) {
             cancellationPoint();
             if (equals(p, a) || equals(p, b) || equals(p, c)) continue;
-            if (pointInTriangle(a->x, a->y, b->x, b->y, c->x, c->y, p->x, p->y) && orient(p->prev, p, p->next) <= 0.0)
+            if (checkDiagonal_) {
+                // Il segno della svolta in p è instabile sui paralleli.
+                // Anche un vertice convesso entro la soglia di piattezza
+                // dell'orecchio deve impedire di scavalcare il contorno.
+                const double flat = 1e-10 * ab * bc;
+                if (orient(a,b,p) >= -flat && orient(b,c,p) >= -flat && orient(c,a,p) >= -flat) return false;
+            } else if (pointInTriangle(a->x, a->y, b->x, b->y, c->x, c->y, p->x, p->y) && orient(p->prev, p, p->next) <= 0.0)
                 return false;
         }
         return true;
@@ -1538,6 +1546,24 @@ void FaceTessellator::triangulate(const std::vector<std::vector<BoundaryPoint>> 
             rings_[0].wrap.x() == 0. || rings_[0].wrap.x() != -rings_[1].wrap.x() ||
             !(torus ? torusStrip(outerRing,initial) : periodicStrip(outerRing,initial)))
             initial = triangulatePolygon(outerRing, holeRings);
+        if (torus) {
+            // Una triangolazione parziale lascia diagonali senza vicino.
+            // refine() non può dividere quelle corde, neppure se lunghissime.
+            const auto complete = [&] {
+                if (initial.size() + 2 != ids.size() + 2 * holeRings.size()) return false;
+                for (const auto &t : initial) {
+                    const Vec2 a = scaled(uv_[ids[t[0]]]), b = scaled(uv_[ids[t[1]]]), c = scaled(uv_[ids[t[2]]]);
+                    if (!(cross(b-a,c-a) > 1e-10 * norm(b-a) * norm(c-b))) return false;
+                }
+                return true;
+            };
+            if (!complete()) {
+                EarCut retry(true);
+                retry.run(outerRing, holeRings);
+                initial = std::move(retry.triangles);
+                if (!complete()) throw std::domain_error("tessellate: contorno toroidale incompleto");
+            }
+        }
         for (const auto &t : initial)
             triangles_.push_back({ids[std::size_t(t[0])], ids[std::size_t(t[1])], ids[std::size_t(t[2])]});
     }

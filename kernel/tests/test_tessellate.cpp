@@ -261,6 +261,37 @@ FK_TEST(TessellatePolesAndTori) {
     }
 }
 
+FK_TEST(TessellateTorusLevelPockets) {
+    const Vec3 z(0,0,1), x(1,0,0);
+    const auto profile = buildProfile({lineSegment({100.5,0},{122,0}),
+        arcSegment({100.5,0},21.5,0,kPi/2),lineSegment({100.5,21.5},{100.5,0})},1e-9);
+    Body body = makeRevolution(Frame3(),profile.regions.front());
+    for (double angle : {.45,2.025,5.166}) {
+        const Vec3 radial(std::cos(angle),std::sin(angle),0);
+        const Frame3 frame(92*radial-24*cross(z,radial)-z,z,radial);
+        body = booleanOperation(body,makeBox(frame,40,48,18),BooleanOperation::Subtract);
+    }
+    body = booleanOperation(body,makeCylinder(Frame3({-130,0,-1},z,x),14,10),BooleanOperation::Subtract);
+    TessellationOptions options;
+    for (auto f : body.faces())
+        if (body.face(f).surface->type() == SurfaceType::Torus) options.faces.push_back(f);
+    FK_CHECK(options.faces.size() == 1);
+    const auto face = options.faces.at(0);
+    const double area = faceArea(body,face,1e-8);
+    for (double angle : {.5,.25}) for (double deflection : {2.,1.,.8,.6,.5,.4,.3,.2,.1,.05}) {
+        options.angle = angle;
+        options.deflection = deflection;
+        const auto mesh = tessellate(body,options);
+        FK_CHECK(!mesh.failedFaces && mesh.faces.size() == 1);
+        FK_CHECK_NEAR(measure(body,mesh,deflection).area,area,.05*area);
+        const auto &m = mesh.faces.at(0);
+        for (auto t : m.triangles) {
+            const Vec2 a = m.parameters[t[0]], b = m.parameters[t[1]], c = m.parameters[t[2]];
+            FK_CHECK((body.face(face).sense ? 1 : -1) * cross(b-a,c-a) > 0.);
+        }
+    }
+}
+
 // Risultati delle booleane: facce tagliate, fori, curve d'intersezione tracciate.
 FK_TEST(TessellateBooleans) {
     const Frame3 frame(Vec3(1, -2, 3), Vec3(0.2, 0.1, 1), Vec3(1, 0, 0));
