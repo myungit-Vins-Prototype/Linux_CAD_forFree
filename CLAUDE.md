@@ -86,7 +86,7 @@ ctest --test-dir forgecad-release --output-on-failure
 
 ## Interventi recenti
 
-02/01 [Disegno](docs/disegno-02-01.md). Storyboard 68c481b, 3CT. cad_forge e cad_topology_ref, test_sketch_support. Clic proiettato, punto interno solo dopo risoluzione per nome. EndHousing F0/F1, riapertura e ±10% OK, appoggio ambiguo da scegliere. fk_tessellate, F52 278/290 triangoli iniziali, recupero diagonali. 40/40 OK, 16K, 37 PRT OK. cad_thread, cad_feature_build, cad_forge e test_thread_edges, proiezioni e sezione esatta. M6 R1/R3 e Girante E2− OK. Avviso a ¼ passo.
+02/01 [Disegno](docs/disegno-02-01.md). Storyboard 68c481b, 3CT. cad_forge e cad_topology_ref, test_sketch_support. Clic proiettato, punto interno solo dopo risoluzione per nome. EndHousing F0/F1, riapertura e ±10% OK, appoggio ambiguo da scegliere. fk_tessellate, F52 278/290 triangoli iniziali, recupero diagonali. 40/40 OK, 16K, 37 PRT OK. cad_thread, cad_feature_build, cad_forge e test_thread_edges, proiezioni e sezione esatta. M6 R1/R3 e Girante E2− OK. Avviso a ¼ passo. Passanti curvi singoli, profilo assiale ISO, dialogs, selezione, storia, formato 114. Tondo, mezzo tondo, pannello Qt offscreen e codec OK.
 
 02/01 [Storyboard](docs/storyboard-history.md). Ricerca, gruppi per tipo/usi, riordino solo in cronologia completa. Linux 33CT+3, larghezza e filtri 9+3 e 9 CT. Frecce Qt impilate sulla seconda riga accanto al filtro. QStyleOptionViewItem per tema scuro. App e runner Release Linux, 9 CT e 54×6 offscreen 100–200%, mappa OK. Mouse e altri OS da provare.
 

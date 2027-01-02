@@ -434,6 +434,7 @@ QString FeaturePreviewBuilder::previewKey(const ExtrusionObject &d, int index) {
           << n(thread.face.x) << n(thread.face.y) << n(thread.face.z)
           << QString::number(thread.face.subshape) << QString::number(thread.face.geometry) << QString::number(thread.face.context)
           << topologyName(thread.face);
+    ref(thread.drillDirection);
     for (const auto &center : thread.centers) {
         ref(center.source);
         parts << QString::number(center.firstId) << QString::number(center.secondId)

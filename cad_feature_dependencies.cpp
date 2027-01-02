@@ -119,7 +119,7 @@ QVector<int> bodyOperands(const ExtrusionObject &body) {
     case BodyFeature::Scale: return {body.firstBody};
     case BodyFeature::Thread: {
         QVector<int> refs{body.firstBody};
-        appendRefs(refs, {Family::ThreadCenters});
+        appendRefs(refs, {Family::ThreadCenters, Family::ThreadDirection});
         return refs;
     }
     case BodyFeature::ProjectedCurve: return body.projectionMode == 1 ? QVector<int>{} : QVector<int>{body.firstBody};
@@ -217,7 +217,7 @@ QVector<int> sketchesOf(const ExtrusionObject &body) {
     }
     case BodyFeature::Thread: {
         QVector<int> refs;
-        appendRefs(refs, {Family::ThreadCenters});
+        appendRefs(refs, {Family::ThreadCenters, Family::ThreadDirection});
         return refs;
     }
     case BodyFeature::Helix: return body.helix.source == 0 ? QVector<int>{body.sketchIndex} : QVector<int>{};

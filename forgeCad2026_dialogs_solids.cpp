@@ -1444,6 +1444,39 @@ bool threadDialog(QMainWindow *window, CadViewport *viewport, const QString &tit
         pointSketch->addItem(QStringLiteral("Tutti i punti · %1 (%2)").arg(name).arg(count),i);
         pointSketch->setItemData(pointSketch->count()-1,name,Qt::ToolTipRole);
     }
+    auto *crossDrill = new QCheckBox(QStringLiteral("Foro passante dal punto scelto"),&dialog);
+    crossDrill->setObjectName(QStringLiteral("threadCrossDrill"));
+    crossDrill->setChecked(initial.thread.throughHole && initial.thread.face.geometry != int(ForgeCad::Kernel::SurfaceType::Plane));
+    auto *direction = new QComboBox(&dialog);
+    direction->setObjectName(QStringLiteral("threadDrillDirection"));
+    direction->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    direction->setMinimumContentsLength(12);
+    QVector<GeometryRef> axes;
+    int selectedAxis = -1;
+    const auto addAxis = [&](QString label, GeometryRef ref) {
+        const auto &saved = initial.thread.drillDirection;
+        if (saved.kind == ref.kind && (saved.featureId ? saved.featureId == ref.featureId : saved.index == ref.index))
+            selectedAxis = axes.size();
+        direction->addItem(label);
+        axes.append(ref);
+    };
+    addAxis(QStringLiteral("Normale alla superficie"),{});
+    for (int i=0; i<3; ++i) addAxis(QStringLiteral("Asse %1").arg(QStringLiteral("XYZ").at(i)),{2,i,{},{}});
+    for (int i=0; i<3; ++i)
+        addAxis(QStringLiteral("Normale a %1").arg(QStringList{"XY","XZ","YZ"}.at(i)),{1,i,{},{}});
+    for (int pos=0; pos<stop && pos<steps.size(); ++pos) {
+        const auto step = steps.at(pos);
+        if (step.sketch) {
+            const auto &sketch = viewport->sketches().at(step.index);
+            addAxis(QStringLiteral("Normale a %1").arg(sketch.name),{7,step.index,{}, {},sketch.storyId});
+        } else if (step.index < owner) {
+            const auto &datum = viewport->extrusions().at(step.index);
+            if (datum.feature == BodyFeature::DatumPlane)
+                addAxis(QStringLiteral("Normale a %1").arg(datum.name),{8,step.index,{}, {},datum.featureId});
+        }
+    }
+    if (selectedAxis < 0) addAxis(QStringLiteral("Direzione non disponibile"),initial.thread.drillDirection);
+    direction->setCurrentIndex(selectedAxis);
     int chosenSketch = pointSketch->findData(preferred);
     if (savedSketch && chosenSketch <= 0) {
         pointSketch->addItem(QStringLiteral("Schizzo non disponibile"),-2);
@@ -1504,7 +1537,7 @@ bool threadDialog(QMainWindow *window, CadViewport *viewport, const QString &tit
     pilotNote->setObjectName(QStringLiteral("threadPilotLimits"));
     auto *lengthBox = new ForgeCad::ExpressionSpinBox(&dialog);
     lengthBox->setObjectName(QStringLiteral("threadLength"));
-    lengthBox->setDecimals(6); lengthBox->setRange(0.001, 1e6); lengthBox->setKeyboardTracking(false);
+    lengthBox->setDecimals(6); lengthBox->setRange(0., 1e6); lengthBox->setSpecialValueText(QStringLiteral("Tutto")); lengthBox->setKeyboardTracking(false);
     auto *handBox = new QComboBox(&dialog); handBox->addItems({QStringLiteral("Destrorsa"), QStringLiteral("Sinistrorsa")}); handBox->setCurrentIndex(definition.thread.leftHanded ? 1 : 0);
     auto *reverseBox = new QCheckBox(&dialog);
     reverseBox->setObjectName(QStringLiteral("threadReverse"));
@@ -1514,6 +1547,8 @@ bool threadDialog(QMainWindow *window, CadViewport *viewport, const QString &tit
     form->addRow(QStringLiteral("Corpo:"), bodyBox);
     form->addRow(QStringLiteral("Centri:"), pointSketch);
     form->addRow(QStringLiteral("Posizione:"), faceButton);
+    form->addRow(crossDrill);
+    form->addRow(QStringLiteral("Direzione:"),direction);
     form->addRow(centerList);
     form->addRow(actions);
     form->addRow(faceInfoLabel);
@@ -1559,6 +1594,11 @@ bool threadDialog(QMainWindow *window, CadViewport *viewport, const QString &tit
         }
         centerList->setCurrentRow(std::min(selected,int(centers.size())-1));
     };
+    const auto curved = [&] {
+        const auto &f = definition.thread.face;
+        return !whole() && (f.subshape >= 0 || !f.name.isEmpty()) && f.geometry != int(ForgeCad::Kernel::SurfaceType::Plane);
+    };
+    const auto crossMode = [&] { return curved() && crossDrill->isChecked(); };
     const auto readFace = [&](bool resetDepth = true) {
         faceValid = false;
         const int body = candidates.at(bodyBox->currentIndex());
@@ -1566,7 +1606,14 @@ bool threadDialog(QMainWindow *window, CadViewport *viewport, const QString &tit
         QString error;
         faceInfo = {};
         if (shape && (definition.thread.face.subshape >= 0 || !definition.thread.face.name.isEmpty() || (replaced >= 0 && initializing)))
-            faceValid = ForgeCad::forgeThreadFaceInfo(*shape, definition.thread.face, faceInfo, &error);
+        {
+            if (crossMode()) {
+                auto p = definition.thread;
+                p.drillDirection = axes.at(direction->currentIndex());
+                ForgeCad::HelixBase bore;
+                faceValid = ForgeCad::curvedThreadBase(*shape,p,faceInfo,bore,&error,owner,viewport->sketches(),viewport->extrusions());
+            } else faceValid = ForgeCad::forgeThreadFaceInfo(*shape, definition.thread.face, faceInfo, &error);
+        }
         bottom = faceValid ? ForgeCad::threadBottom(*shape,faceInfo) : ForgeCad::ThreadBottom{};
         if (resetDepth) {
             const QSignalBlocker block(reverseBox);
@@ -1576,7 +1623,13 @@ bool threadDialog(QMainWindow *window, CadViewport *viewport, const QString &tit
                                              : QStringLiteral("Parti dall’altra estremità della faccia"));
             reverseBox->setChecked(initializing && replaced >= 0 ? definition.thread.reverse != bottom.first : false);
         }
-        if (faceValid && faceInfo.planar) {
+        if (faceValid && crossMode()) {
+            faceInfoLabel->setText(QStringLiteral("Spessore lungo l’asse %1").arg(fmt(faceInfo.length)));
+            const QSignalBlocker block(standardBox);
+            standardBox->setCurrentIndex(0);
+            lengthBox->setMaximum(1e6);
+            if (resetDepth) lengthBox->setValue(initializing && replaced>=0 ? definition.thread.length : 0.);
+        } else if (faceValid && faceInfo.planar) {
             if (centers.isEmpty() && !whole()) {
                 // Il formato 103 ha solo le coordinate del centro.
                 ThreadCenter fixed;
@@ -1592,7 +1645,7 @@ bool threadDialog(QMainWindow *window, CadViewport *viewport, const QString &tit
             const double initialDepth = definition.thread.holeDepth > 0 ? definition.thread.holeDepth : std::min(16.,faceInfo.length*.65);
             hole->setValue(initialDepth);
             lengthBox->setMaximum(1e6);
-            lengthBox->setValue(definition.thread.length > 0 ? definition.thread.length : initialDepth*.75);
+            lengthBox->setValue(definition.thread.length > 0 || through->isChecked() ? definition.thread.length : initialDepth*.75);
         } else if (faceValid) {
             faceInfoLabel->setText(QStringLiteral("%1 • diametro %2 • lunghezza disponibile %3%4")
                                    .arg(faceInfo.internal ? QStringLiteral("Foro interno") : QStringLiteral("Albero esterno"),
@@ -1616,7 +1669,7 @@ bool threadDialog(QMainWindow *window, CadViewport *viewport, const QString &tit
             // Per il foro confronta la misura del preforo, non il diametro maggiore.
             const bool hole = faceValid && faceInfo.internal && standardBox->currentIndex() == 0;
             const double target = hole ? choice.diameter - choice.pitch : choice.diameter;
-            const double d = faceValid && faceInfo.planar ? std::abs(choice.diameter - 6.) : faceValid ? std::fabs(target - faceInfo.diameter) : double(k);
+            const double d = faceValid && (faceInfo.planar || crossMode()) ? std::abs(choice.diameter - 6.) : faceValid ? std::fabs(target - faceInfo.diameter) : double(k);
             if (!definition.thread.designation.isEmpty() && QString::fromLatin1(choice.name) == definition.thread.designation) exact = k;
             if (d < delta) best = k, delta = d;
         }
@@ -1629,14 +1682,16 @@ bool threadDialog(QMainWindow *window, CadViewport *viewport, const QString &tit
         return faceValid && faceInfo.internal && !faceInfo.conical && standardBox->currentIndex() == 0;
     };
     const auto nominal = [&] { return sizeBox->currentData(Qt::UserRole + 1).toDouble(); };
-    const auto drilling = [&] { return faceValid && faceInfo.planar; };
+    const auto drilling = [&] { return faceValid && (faceInfo.planar || crossMode()); };
     int requestedGrade = definition.thread.pilotClass;
     const auto updatePilot = [&] {
         const bool available = supportsPilot(), active = available && (drilling() || usePilot->isChecked());
         standardBox->setEnabled(!drilling());
-        form->setRowVisible(through,drilling());
-        form->setRowVisible(hole,drilling());
-        form->setRowVisible(tip,drilling() && !through->isChecked());
+        form->setRowVisible(crossDrill,curved());
+        form->setRowVisible(direction,crossMode());
+        form->setRowVisible(through,drilling() && !crossMode());
+        form->setRowVisible(hole,drilling() && !crossMode());
+        form->setRowVisible(tip,drilling() && !crossMode() && !through->isChecked());
         form->setRowVisible(reverseBox,!drilling());
         hole->setEnabled(!through->isChecked());
         if (drilling() && through->isChecked()) hole->setValue(faceInfo.length);
@@ -1677,9 +1732,10 @@ bool threadDialog(QMainWindow *window, CadViewport *viewport, const QString &tit
         d.thread.designation = sizeBox->currentText();
         d.thread.pitch = pitchBox->value();
         const bool pilot = supportsPilot() && (drilling() || usePilot->isChecked());
-        d.thread.holeDepth = drilling() ? hole->value() : 0;
+        d.thread.drillDirection = crossMode() ? axes.at(direction->currentIndex()) : GeometryRef{};
+        d.thread.holeDepth = drilling() && !crossMode() ? hole->value() : 0;
         d.thread.tipAngle = tip->value();
-        d.thread.throughHole = drilling() && through->isChecked();
+        d.thread.throughHole = drilling() && (crossMode() || through->isChecked());
         d.thread.nominalDiameter = pilot ? nominal() : 0;
         d.thread.pilotClass = pilot && gradeBox->count() ? gradeBox->currentData().toInt() : 6;
         d.thread.manualPilot = pilot && manual->isChecked() ? pilotBox->value() : 0;
@@ -1706,9 +1762,9 @@ bool threadDialog(QMainWindow *window, CadViewport *viewport, const QString &tit
     const auto refresh = [&] {
         updatePilot();
         const double diameter = supportsPilot() && (drilling() || usePilot->isChecked()) ? pilotBox->value() : faceInfo.diameter;
-        diagram->setValues(faceInfo.internal,pitchBox->value(),lengthBox->value(),
-                           drilling() ? hole->value() : faceInfo.length,
-                           drilling() ? tip->value() : bottom.angle,diameter,drilling() && through->isChecked(),
+        diagram->setValues(faceInfo.internal,pitchBox->value(),lengthBox->value() > 0 ? lengthBox->value() : faceInfo.length,
+                           drilling() && !crossMode() ? hole->value() : faceInfo.length,
+                           drilling() ? tip->value() : bottom.angle,diameter,drilling() && (crossMode() || through->isChecked()),
                            bottom.angle > 0 && reverseBox->isChecked());
         diagram->setVisible(faceValid);
         const bool hasCenters = !centers.isEmpty();
@@ -1726,12 +1782,12 @@ bool threadDialog(QMainWindow *window, CadViewport *viewport, const QString &tit
             return;
         }
         if (picking && !hasCenters) {
-            setStatus(QStringLiteral("Scegli uno schizzo dall’albero o clicca i centri su un piano. Il mirino verde indica un aggancio. Puoi anche scegliere un cilindro."),false);
+            setStatus(QStringLiteral("Scegli uno schizzo dall’albero o clicca i centri su un piano. Il mirino verde indica un aggancio. Per un foro trasversale scegli il punto sulla superficie curva e attiva il foro passante."),false);
             scope->label->setText(QStringLiteral("scegli il centro o il cilindro"));
             viewport->clearPreview();
             return;
         }
-        if (!faceValid) { setStatus(QStringLiteral("Seleziona un punto su un piano o un cilindro."), true); scope->label->setText(QStringLiteral("seleziona una posizione")); viewport->clearPreview(); return; }
+        if (!faceValid) { setStatus(QStringLiteral("Scegli una faccia. Su una superficie curva puoi attivare il foro passante."), true); scope->label->setText(QStringLiteral("seleziona una posizione")); viewport->clearPreview(); return; }
         setStatus(whole() ? (hasCenters ? QStringLiteral("Tutti i punti sono associativi. Modifica lo schizzo per aggiungere o eliminare fori.")
                                        : QStringLiteral("Schizzo senza punti. Il gruppo rimane attivo e attende nuovi punti."))
             : !picking ? QString() : replacing >= 0
@@ -1915,10 +1971,28 @@ bool threadDialog(QMainWindow *window, CadViewport *viewport, const QString &tit
         requestedGrade = gradeBox->currentData().toInt();
         refresh();
     });
-    double blindDepth = 0;
+    QObject::connect(crossDrill,&QCheckBox::toggled,&dialog,[&] {
+        definition.thread.designation.clear();
+        const auto error = readFace();
+        populateSizes();
+        refresh();
+        if (!error.isEmpty()) setStatus(error,true);
+    });
+    QObject::connect(direction,&QComboBox::currentIndexChanged,&dialog,[&] {
+        const auto error = readFace(false);
+        refresh();
+        if (!error.isEmpty()) setStatus(error,true);
+    });
+    double blindDepth = 0, blindThread = 0;
     QObject::connect(through, &QCheckBox::toggled, &dialog, [&](bool on) {
-        if (on) blindDepth = hole->value();
-        else hole->setValue(blindDepth > 0 ? blindDepth : faceInfo.length*.65);
+        if (on) {
+            blindDepth = hole->value();
+            blindThread = lengthBox->value();
+            lengthBox->setValue(0.);
+        } else {
+            hole->setValue(blindDepth > 0 ? blindDepth : faceInfo.length*.65);
+            lengthBox->setValue(blindThread);
+        }
         refresh();
     });
     for (auto *field : {pitchBox, lengthBox, pilotBox, hole, tip}) {

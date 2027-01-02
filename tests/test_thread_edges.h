@@ -76,6 +76,93 @@
         require(!forgeThread(box,p,&error),"contatto con il bordo respinto");
     }
 
+    static void curvedThreadChecks() {
+        using namespace ForgeCad;
+        using namespace Kernel;
+        const Vec3 z(0,0,1), x(1,0,0);
+        const auto bar = makeCylinder(Frame3({},Vec3(0,1,0),x),20,40);
+        ThreadParameters p;
+        p.throughHole = true;
+        p.nominalDiameter = 6;
+        p.pitch = 1;
+        QString error;
+        for (int k : {0,1}) {
+            const auto body = publishBody(k ? bar : booleanOperation(bar,
+                makeBox(Frame3({-30,-10,5},z,x),60,60,40),Kernel::BooleanOperation::Subtract));
+            const Vec3 start(0,20,k ? 20 : 5);
+            for (auto f : body->faceIds())
+                if (projectPoint(*body->face(f).surface,start).distance<1e-9)
+                    p.face = faceReference(*body,f,start);
+            const auto result = forgeThread(body,p,&error);
+            if (!result) std::cerr << error.toStdString() << std::endl;
+            require(result && checkBody(*result).empty(),"passante filettato fino al cilindro");
+            const double removed = massProperties(*body).volume-massProperties(*result).volume;
+            require(k ? (removed>884 && removed<886) : (removed>553 && removed<554),
+                    "volume sulla parete curva con profilo assiale M6");
+            if (!k) continue;
+            const auto bored = publishBody(booleanOperation(bar,
+                makeCylinder(Frame3({0,20,-30},z,x),2.5175,60),Kernel::BooleanOperation::Subtract));
+            ThreadParameters tap;
+            tap.pitch = 1;
+            tap.nominalDiameter = 6;
+            for (auto f : bored->faceIds())
+                if (bored->face(f).surface->type()==SurfaceType::Cylinder && !bored->face(f).sense)
+                    tap.face = faceReference(*bored,f,{2.5175,20,0});
+            const auto tapped = forgeThread(bored,tap,&error);
+            require(tapped && checkBody(*tapped).empty()
+                    && std::abs(massProperties(*tapped).volume-massProperties(*result).volume)<.01,
+                    "stesso profilo assiale M6 sul preforo e nel passante");
+            QMainWindow window;
+            CadViewport view(&window);
+            ExtrusionObject stock, initial;
+            stock.forgeBody = body;
+            stock.solid = true;
+            view.extrusions_.append(stock);
+            initial.firstBody = 0;
+            initial.thread.face = p.face;
+            QTimer::singleShot(0,&window,[&] {
+                auto *pass = window.findChild<QCheckBox*>("threadCrossDrill");
+                auto *axis = window.findChild<QComboBox*>("threadDrillDirection");
+                require(pass && !pass->isHidden() && axis && axis->isHidden(),"opzione sul cilindro");
+                pass->click();
+                require(!axis->isHidden(),"direzione visibile sul passante");
+                axis->setCurrentIndex(3);
+                window.findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
+            });
+            QTimer::singleShot(3000,&window,[&] { for (auto *d : window.findChildren<QDialog*>()) d->reject(); });
+            bool applied = false;
+            threadDialog(&window,&view,QStringLiteral("Passante"),-1,initial,[&](const auto &d) {
+                applied = d.thread.throughHole && d.thread.drillDirection.kind==2 && d.thread.drillDirection.index==2
+                       && d.thread.nominalDiameter==6 && d.thread.length==0;
+                return QString();
+            });
+            require(applied,"passante intero lungo Z dal pannello Filettatura");
+            ThreadFaceInfo info;
+            HelixBase base;
+            p.drillDirection = {2,0,{},{}};
+            require(!curvedThreadBase(*body,p,info,base,&error,1,{},{}),"asse tangente respinto");
+            p.drillDirection = {2,2,{},{}};
+            require(curvedThreadBase(*body,p,info,base,&error,1,{},{}) && distance(base.axis,-z)<1e-9,
+                    "asse orientato verso il materiale");
+            SketchObject sketch;
+            sketch.storyId=37;
+            p.drillDirection = {7,0,{}, {},37};
+            require(curvedThreadBase(*body,p,info,base,&error,1,{sketch},{}) && distance(base.axis,-z)<1e-9,
+                    "normale allo schizzo associato");
+            require(!curvedThreadBase(*body,p,info,base,&error,1,{},{}),"nessuna sostituzione dello schizzo perso");
+            DocumentState state, loaded;
+            state.sketches = {sketch};
+            ExtrusionObject feature;
+            feature.feature = BodyFeature::Thread;
+            feature.thread = p;
+            feature.firstBody = 0;
+            state.extrusions = {ExtrusionObject{},feature};
+            QByteArray bytes;
+            require(encodeDocument(state,bytes,false).isEmpty() && decodeDocument(bytes,loaded).isEmpty()
+                    && loaded.extrusions.at(1).thread.drillDirection.featureId==37,"codec direzione dello schizzo");
+        }
+    }
+
     static void threadCenterChecks() {
         using namespace ForgeCad;
         using namespace ForgeCad::Kernel;
@@ -638,6 +725,7 @@
     static void threadEdges(bool gl) {
         if (qEnvironmentVariableIsSet("FORGECAD_THREAD_BENCH")) benchmarkThreads();
         threadClearanceChecks();
+        curvedThreadChecks();
         threadCenterChecks();
         associativeThreadChecks();
         wholeThreadChecks();

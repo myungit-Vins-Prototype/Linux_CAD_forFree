@@ -8,6 +8,8 @@
 #include "fk_body_check.h"
 #include "fk_boolean.h"
 #include "fk_revolve.h"
+#include "fk_history_tools.h"
+#include "fk_primitives.h"
 #include "fk_bspline_surface.h"
 #include "fk_cancel.h"
 #include "fk_classify.h"
@@ -467,6 +469,63 @@ QString resolveThreadCenters(ThreadParameters &p, int owner, const QVector<Sketc
     return {};
 }
 
+bool curvedThreadBase(const Body &body, const ThreadParameters &p, ThreadFaceInfo &info,
+                      HelixBase &base, QString *error, int owner, const QVector<SketchObject> &sketches,
+                      const QVector<ExtrusionObject> &bodies) {
+    auto fail = [&](QString message) {
+        if (error) *error = std::move(message);
+        return false;
+    };
+    info = {};
+    base = {};
+    try {
+        TopologyReferenceResolution resolution;
+        const FaceId id = resolveFaceReference(body,p.face,linearResolution(),ReferenceState::Same,&resolution);
+        if (!id.valid() || (!p.face.name.isEmpty() && resolution.method != TopologyResolutionMethod::Name)
+            || !p.centers.isEmpty() || int(body.face(id).surface->type()) != p.face.geometry)
+            return fail(QStringLiteral("Scegli un solo punto sulla faccia curva di ingresso."));
+        const auto &face = body.face(id);
+        const auto hit = projectPoint(*face.surface,Vec3(p.face.x,p.face.y,p.face.z));
+        const double tol = linearResolution();
+        if (classifyPointOnFace(body,id,hit.point,tol) != PointLocation::Inside)
+            return fail(QStringLiteral("Il centro deve essere interno alla faccia di ingresso."));
+        base.origin = hit.point;
+        const auto normal = (face.sense ? -1. : 1.) * face.surface->normal(hit.u,hit.v);
+        base.axis = normal;
+        const auto &ref = p.drillDirection;
+        if (ref.kind == 7) {
+            const int i = sketchReferenceSourceIndex(ref,sketches,bodies);
+            if (i < 0 || !sketches.at(i).supportError.isEmpty() || !sketches.at(i).referenceError.isEmpty()
+                || sketches.at(i).historyRebuildPending || sketches.at(i).datumPlane >= owner)
+                return fail(QStringLiteral("Schizzo della direzione non disponibile."));
+            base.axis = sketchAxes(sketches.at(i)).zDir();
+        } else if (ref.kind >= 0) {
+            ResolvedRef resolved;
+            if (!resolveGeometryRef(ref,owner,sketches,bodies,resolved,error,GeometryRefTopology::RequireName)) return false;
+            if (!resolved.hasLine && !resolved.hasPlane) return fail(QStringLiteral("Direzione di foratura non valida."));
+            base.axis = resolved.direction;
+        }
+        if (dot(normal,base.axis) < 0.) base.axis = -base.axis;
+        if (dot(normal,base.axis) <= angularResolution())
+            return fail(QStringLiteral("La direzione è tangente alla superficie di ingresso."));
+        base.xRef = helixReference(base.axis);
+        const double inset = 4*tol/dot(normal,base.axis);
+        FaceId exit;
+        double length = 0.;
+        const auto start = base.origin + inset*base.axis;
+        if (SolidClassifier(body,tol).classify(start) != PointLocation::Inside ||
+            !firstRayHit(body,start,base.axis,tol,length,&exit) || length <= tol)
+            return fail(QStringLiteral("Nessuna uscita valida nella direzione di foratura."));
+        info.face = id.index;
+        info.exitFace = exit.index; // anche la stessa faccia, per un tondo
+        info.internal = true;
+        info.length = base.length = length+inset;
+        return true;
+    } catch (const std::exception &failure) {
+        return fail(QString::fromUtf8(failure.what()));
+    }
+}
+
 bool threadPlaneInfo(const Body &body, const EdgePoint &point, ThreadFaceInfo &info, HelixBase &base) {
     const FaceId id(info.face);
     const auto &face = body.face(id);
@@ -491,6 +550,64 @@ bool threadPlaneInfo(const Body &body, const EdgePoint &point, ThreadFaceInfo &i
 static bool appendThread(Splice &out, const ForgeBody &body, const ThreadFaceInfo &face, const HelixBase &base,
                          const ThreadParameters &p, double length, double depth, double half);
 
+// Il positivo del foro usa gli stessi fianchi assiali del trapianto
+// locale. La sottrazione rifila insieme il cilindro e le spire.
+static ForgeBody clippedThread(const ForgeBody &body, const ThreadFaceInfo &info, HelixBase bore,
+                               const ThreadParameters &p, double depth, double half, QString *notice) {
+    const double outer = bore.radius + depth;
+    const double tol = booleanConnectionTolerance();
+    const auto length = bore.length;
+    const bool full = p.length == 0. || std::abs(p.length-length) <= linearResolution();
+    if (!full && !(p.length > 0. && p.length < length)) throw std::domain_error("lunghezza del filetto fuori dal foro");
+    End ends[2];
+    ends[0].cap = FaceId(info.face);
+    ends[1].cap = FaceId(info.exitFace);
+    const SolidClassifier classify(*body,tol);
+    // Ferma l'utensile appena i fondi sono esterni. Non attraversare
+    // un'altra parete per raggiungere il lato opposto del box del pezzo.
+    double extra[2]{};
+    for (int k=0; k<2; ++k) {
+        const auto &surface = *body->face(ends[k].cap).surface;
+        const auto center = bore.origin + (k*length)*bore.axis;
+        const auto outward = k ? bore.axis : -bore.axis;
+        double pad = std::max(p.pitch,outer);
+        for (int step=0; ; ++step) {
+            const auto point = center+pad*outward;
+            if (classify.classify(point) != PointLocation::Outside || step >= 12)
+                throw std::domain_error("impossibile isolare la prima uscita del foro");
+            SurfaceProjection near;
+            if (!projectPointWithin(surface,point,outer+tol,near)) break;
+            pad *= 2.;
+        }
+        extra[k] = std::ceil(pad/p.pitch)*p.pitch;
+    }
+    bore.origin = bore.origin-extra[0]*bore.axis;
+    bore.length += extra[0]+extra[1];
+    if (!(bore.length/p.pitch < std::numeric_limits<int>::max()/64)) throw std::domain_error("numero di spire eccessivo");
+    if (!clearEnvelope(*body,{},bore,outer,ends))
+        throw std::domain_error("il foro incontra un'altra parete prima di completare il passaggio");
+    if (notice) {
+        bool clear = false;
+        try {
+            clear = clearEnvelope(*body,{},bore,outer+.25*p.pitch,ends);
+        } catch (const std::logic_error &) {
+            // Il controllo supplementare non invalida quello nominale.
+        }
+        if (!clear) *notice = QStringLiteral("Verifica la parete sottile intorno al foro.");
+    }
+    const auto blank = publishBody(makeCylinder(Frame3(bore.origin,bore.axis,bore.xRef),bore.radius,bore.length));
+    ThreadFaceInfo shaft;
+    shaft.diameter = 2*bore.radius;
+    shaft.length = bore.length;
+    for (auto f : blank->faceIds())
+        if (blank->face(f).surface->type() == SurfaceType::Cylinder) shaft.face = f.index;
+    const auto cutter = directThread(blank,shaft,bore,p,full ? bore.length : extra[0]+p.length,depth,half);
+    if (!cutter) throw std::domain_error("costruzione del profilo filettato non riuscita");
+    registerDeclaredHistory(cutter,{body},detail::generatedFaces(*body,*cutter,
+                            {{0,EntityKind::Face,info.face,HistoryRelation::Generated}}));
+    return forgeBooleanWithHistory(body,cutter,Kernel::BooleanOperation::Subtract);
+}
+
 ForgeBody drillThread(const ForgeBody &body, const ThreadFaceInfo &info, HelixBase base, const ThreadParameters &p,
                       const SketchObject *pointSketch, QString *notice) {
     if (pointSketch && norm(cross(sketchAxes(*pointSketch).zDir(),base.axis)) > angularResolution())
@@ -508,6 +625,14 @@ ForgeBody drillThread(const ForgeBody &body, const ThreadFaceInfo &info, HelixBa
     if (half >= p.pitch/2 - tol) throw std::domain_error("preforo troppo piccolo, le spire si sovrappongono");
     if (!(p.tipAngle > 0 && p.tipAngle <= 180)) throw std::domain_error("angolo della punta non valido");
     const double tip = p.tipAngle < 180 ? base.radius/std::tan(p.tipAngle*kPi/360) : 0;
+    if (p.throughHole) {
+        const auto &exit = *body->face(FaceId(info.exitFace)).surface;
+        if (!info.planar || exit.type() != SurfaceType::Plane ||
+            norm(cross(static_cast<const Plane &>(exit).frame().zDir(),base.axis)) > angularResolution()) {
+            if (p.centers.size() > 1) throw std::domain_error("scegli un centro per volta per le uscite non parallele");
+            return clippedThread(body,info,base,p,depth,half,notice);
+        }
+    }
     // Un solo trapianto topologico e una sola verifica del risultato.
     // Nessun solido intermedio da ricopiare al centro successivo.
     Splice out;

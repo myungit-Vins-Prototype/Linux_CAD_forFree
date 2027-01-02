@@ -1815,24 +1815,20 @@ bool CadViewport::pickReference(const QPoint &position, GeometryRef &ref, FaceHi
         if (found) return true;
     }
     if (roles & (ForgeCad::DatumRolePlane | ForgeCad::DatumRoleLine | ForgeCad::DatumRoleFace)) {
-        QVector3D origin, direction;
-        viewRay(position, origin, direction);
         double nearest = std::numeric_limits<double>::max();
         bool found = false;
         for (int b = 0; b < extrusions_.size(); ++b) {
             if (!referenceBodyEligible(b)) continue;
             FaceHit hit;
             if (!pickBodyFace(b, position, hit) || hit.distance >= nearest) continue;
-            // Una faccia curva vale solo come retta (asse del cilindro o del cono).
+            // La faccia curva può dare un asse o il punto di ingresso del foro.
             if (!hit.planar && !(roles & (ForgeCad::DatumRoleLine | ForgeCad::DatumRoleFace))) continue;
             nearest = hit.distance;
-            const double length = double(direction.length());
             ref = GeometryRef();
             ref.kind = 5;
             ref.index = b;
             ref.featureId = extrusions_.at(b).featureId;
-            ref.point = {double(origin.x()) + double(direction.x()) / length * hit.distance, double(origin.y()) + double(direction.y()) / length * hit.distance,
-                         double(origin.z()) + double(direction.z()) / length * hit.distance};
+            ref.point = {hit.point[0], hit.point[1], hit.point[2]};
             if (hit.face >= 0 && extrusions_.at(b).forgeBody)
                 ref.point = ForgeCad::faceReference(*extrusions_.at(b).forgeBody, ForgeCad::Kernel::FaceId(hit.face),
                                                     ForgeCad::Kernel::Vec3(ref.point.x, ref.point.y, ref.point.z));

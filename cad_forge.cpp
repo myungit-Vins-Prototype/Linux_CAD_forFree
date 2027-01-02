@@ -1890,7 +1890,8 @@ ForgeBody forgeThread(const ForgeBody &baseBody, const ThreadParameters &paramet
     return forgeThread(baseBody,parameters,error,nullptr);
 }
 
-ForgeBody forgeThread(const ForgeBody &baseBody, const ThreadParameters &parameters, QString *error, const SketchObject *pointSketch, QString *notice) {
+ForgeBody forgeThread(const ForgeBody &baseBody, const ThreadParameters &parameters, QString *error, const SketchObject *pointSketch,
+                      QString *notice, int owner, const QVector<SketchObject> &sketches, const QVector<ExtrusionObject> &bodies) {
     if (wholeThreadSketch(parameters)) {
         setError(error,QStringLiteral("Risolvi prima i punti dello schizzo."));
         return nullptr;
@@ -1910,6 +1911,10 @@ ForgeBody forgeThread(const ForgeBody &baseBody, const ThreadParameters &paramet
     try {
         ThreadFaceInfo info;
         HelixBase base;
+        if (parameters.throughHole && parameters.face.geometry != int(SurfaceType::Plane)) {
+            if (!curvedThreadBase(*baseBody,parameters,info,base,error,owner,sketches,bodies)) return {};
+            return drillThread(baseBody,info,base,parameters,nullptr,notice);
+        }
         if (!resolveThreadBase(*baseBody, parameters.face, info, base, error)) return nullptr;
         if (info.planar) {
             if (parameters.legacySweep || !(parameters.holeDepth > 0 || parameters.throughHole))
@@ -2003,18 +2008,23 @@ ForgeBody forgeThread(const ForgeBody &baseBody, const ThreadParameters &paramet
         const Vec3 start = helix->point(helix->domain().lo);
         const Vec3 tangent = normalized(helix->derivative(helix->domain().lo));
         const Vec3 radial = normalized(start - (startOrigin + dot(start - startOrigin, base.axis) * base.axis));
-        const Frame3 profileFrame(start, tangent, radial);
+        // Il profilo metrico è quotato nella sezione assiale. Prolunga
+        // gli stessi fianchi fino a sotto il preforo, senza restringerli
+        // al passaggio sul diametro minore.
+        const bool axial = info.internal && parameters.standard == 0 && !parameters.legacySweep;
+        const Frame3 profileFrame(start, axial ? cross(base.axis,radial) : tangent, radial);
 
         std::vector<Vec2> polygon;
-        const double overlap = std::max(1.0e-5 * std::max(1.0, info.diameter), 0.04 * depth);
+        double overlap = std::max(1.0e-5 * std::max(1.0, info.diameter), 0.04 * depth);
+        if (axial) overlap = std::min(overlap,.5*(pitch*std::sqrt(3.)/2-depth));
         if (parameters.standard == 6 || parameters.standard == 7) {
             const double wide = 0.25 * pitch, narrow = 0.125 * pitch;
             polygon = {{-overlap, -wide}, {depth, -narrow}, {depth, narrow}, {-overlap, wide}};
         } else {
-            const double half = std::min(0.45 * pitch, depth * std::tan(0.5 * angle * kPi / 180.0));
+            const double half = axial ? (depth+overlap)/std::sqrt(3.)
+                                      : std::min(0.45 * pitch, depth * std::tan(0.5 * angle * kPi / 180.0));
             polygon = {{-overlap, -half}, {depth, 0.0}, {-overlap, half}};
         }
-        (void)profileFrame;
         const Body cutter = sweptHelicalTool(helix, polygon, profileFrame);
         const auto tool=Kernel::publishBody(cutter);
         registerDeclaredHistory(tool,{baseBody},Kernel::detail::generatedFaces(*baseBody,*tool,{{0,EntityKind::Face,info.face,HistoryRelation::Generated}}));
@@ -3173,11 +3183,12 @@ bool forgePickFace(const Body &body, const QVector3D &origin, const QVector3D &d
         hit.distance = t;
         hit.face = f.index;
         const Face &face = body.face(f);
+        const Vec3 picked = Vec3(origin.x(), origin.y(), origin.z())
+                          + t * Vec3(direction.x(), direction.y(), direction.z());
+        for (int k = 0; k < 3; ++k) hit.point[k] = picked[k];
         if (face.surface->type() == SurfaceType::Plane) {
             const Frame3 &frame = static_cast<const Plane &>(*face.surface).frame();
             const Vec3 normal = face.sense ? frame.zDir() : -frame.zDir();
-            const Vec3 picked = Vec3(origin.x(), origin.y(), origin.z())
-                              + t * Vec3(direction.x(), direction.y(), direction.z());
             const Vec3 projected = picked - dot(picked - frame.origin(), normal) * normal;
             hit.planar = true;
             for (int k = 0; k < 3; ++k) {

@@ -132,3 +132,20 @@ La verifica dell’ingombro usa la proiezione anche su toro, cono e superficie B
 Il secondo controllo allarga solo il volume di prova di un quarto di passo. È una soglia di avviso scelta per segnalare pareti sottili o spazio aggiuntivo non dimostrato. Non è un criterio di resistenza. La segnalazione passa per l’avviso della lavorazione.
 
 Linux Release, filettatura_limiti su D40×20 con M6×1. Sul disco vivo e sui raccordi R1 e R3 il foro asporta 443,455 mm³. Sul raccordato R3 con preforo Ø5 e adeguamento automatico a Ø5,035 asporta 50,756 mm³. Solidi validi anche sui residui 0,50, 0,10 e 0,01 mm. Copia Girante_Doppia con Estrusione 2 al 97%, zero errori sia dopo rigenerazione sia appena aperta.
+
+## Foro passante da superficie curva
+
+Nel pannello Filettatura selezionare la faccia nel punto voluto e attivare **Foro passante dal punto scelto**. Su un cilindro o un cono il comando conserva anche la modalità di filettatura della superficie esistente. Per un ingresso piano basta indicare il centro e selezionare **Foro passante**. La profondità **Tutto** segue lo spessore. Una profondità positiva limita il tratto filettato.
+
+Il clic sul supporto curvo viene proiettato sulla superficie risolta e verificato sul contorno. L’asse predefinito è la normale locale. Si può scegliere un asse X, Y o Z, oppure la normale a un piano principale, a un piano costruito o a uno schizzo precedente. La direzione viene orientata verso il materiale. Una direzione tangente o un riferimento perso blocca la lavorazione. La direzione viene salvata dal formato 114 e partecipa alla storia, al calcolo delle dipendenze e all’anteprima.
+
+Su una coppia di superfici non parallele o curve il primo punto di uscita individua la parete da oltrepassare. L’utensile filettato si estende oltre le due aperture e viene sottratto in una booleana con storia. È costruito con gli stessi fianchi del percorso diretto. Anche lo sweep metrico interno corrente mantiene il profilo nella sezione assiale e prolunga i fianchi sotto il preforo. I vecchi filetti con sweep esplicitamente storico conservano il profilo originario.
+
+Prove Linux Release con M6×1 e preforo Ø5,035, verifiche B-rep e masse.
+
+- Tondo R20, da −20 a +20 mm, asportati 884,877 mm³. Sul tondo già forato il filetto asporta 90,026 mm³ contro i precedenti 86,716. Differenza tra i volumi finali dei due percorsi inferiore a 0,01 mm³.
+- Mezzo tondo, da −20 a +5 mm, asportati 553,302 mm³. Incidenza obliqua su tondo a 5 mm dall’asse, foro lungo Z, solido valido.
+- Pannello Qt offscreen con asse Z, asse tangente rifiutato, normale a schizzo, perdita del riferimento e salvataggio/lettura della direzione verificati in memoria.
+- Prove supplementari con mantello conico e con quattro fianchi piani rappresentati da B-spline, 443,455 mm³ asportati e solido valido. La prova B-spline non copre tutte le superfici a doppia curvatura.
+
+Il passante su superfici curve è singolo. Occorrono un ingresso interno e una prima uscita isolabile, senza altre pareti entro l’ingombro dell’utensile. I gruppi di punti e i ciechi conservano l’ingresso piano. Il supporto curvo conserva il punto 3D del clic, non un vincolo parametrico a una quota di schizzo.

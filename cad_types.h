@@ -749,6 +749,7 @@ struct ThreadParameters {
     double tipAngle = 118.0;     // angolo incluso, 180 = fondo piano
     bool throughHole = false;    // fino alla prima uscita del corpo
     QVector<ThreadCenter> centers; // formato 104, tutti sulla stessa faccia piana
+    GeometryRef drillDirection{}; // formato 114, -1 normale locale, asse o normale a piano/schizzo
 };
 
 // Corpo della scena, definito in modo parametrico:

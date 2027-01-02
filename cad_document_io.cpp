@@ -547,6 +547,14 @@ void forEachEdgePoint(Body &body, Visit visit) {
 }
 
 bool validThreadPilot(const ThreadParameters &t, quint16 version) {
+    const auto &axis = t.drillDirection;
+    if (axis.kind != -1) {
+        if (version < 114 || !t.throughHole || !t.centers.isEmpty()) return false;
+        if (axis.kind == 2 || axis.kind == 1) {
+            if (axis.index < 0 || axis.index > 2) return false;
+        } else if ((axis.kind != 8 && axis.kind != 7) || (axis.index < 0 && !axis.featureId)
+                   || axis.element != ConstraintRef{}) return false;
+    }
     if (!t.centers.isEmpty() && (t.nominalDiameter <= 0 || (!t.throughHole && t.holeDepth <= 0))) return false;
     for (const auto &c : t.centers) {
         const auto &r = c.source;
@@ -791,6 +799,8 @@ void write(QDataStream &out, const ExtrusionObject &body, quint16 version) {
     if (version >= 103 && body.feature == BodyFeature::Thread)
         out << t.legacySweep << t.nominalDiameter << qint32(t.pilotClass) << t.manualPilot
             << t.holeDepth << t.tipAngle << t.throughHole;
+    if (version >= 114 && body.feature == BodyFeature::Thread)
+        writeRefs(out, t.drillDirection.kind < 0 ? QVector<GeometryRef>{} : QVector<GeometryRef>{t.drillDirection});
     if (version >= 104 && body.feature == BodyFeature::Thread) {
         QVector<GeometryRef> sources;
         sources.reserve(t.centers.size());
@@ -1367,6 +1377,11 @@ bool read(ReadStream &in, ExtrusionObject &body, quint16 version, int extras) {
             qint32 pilotClass = 0;
             in >> t.legacySweep >> t.nominalDiameter >> pilotClass >> t.manualPilot >> t.holeDepth >> t.tipAngle >> t.throughHole;
             t.pilotClass = pilotClass;
+            if (version >= 114) {
+                QVector<GeometryRef> direction;
+                if (!readRefs(in,direction,version) || direction.size() > 1) return false;
+                if (!direction.isEmpty()) t.drillDirection = direction.front();
+            }
             if (version >= 104) {
                 QVector<GeometryRef> sources;
                 if (!readRefs(in, sources, version) || !in.readRecords(t.centers, sources.size(), [&](ThreadCenter &c) {
@@ -2783,6 +2798,8 @@ QString encodeDocumentDefinitionForDrawing(const DocumentState &state, QByteArra
     for (const auto &body : drawing.extrusions) {
         for (const auto &section : body.loftSections)
             if (section.isSketchChain()) version = std::max<quint16>(version, 112);
+        if (body.feature == BodyFeature::Thread && body.thread.drillDirection.kind >= 0)
+            version = std::max<quint16>(version, 114);
         if (body.feature == BodyFeature::Thread && !body.thread.legacySweep)
             version = std::max<quint16>(version, wholeThreadSketch(body.thread) ? 105 : body.thread.centers.isEmpty() ? 103 : 104);
         if (body.move.mate.kind>=MateKind::Coincident) version=std::max<quint16>(version,99);
