@@ -86,6 +86,8 @@ ctest --test-dir forgecad-release --output-on-failure
 
 ## Interventi recenti
 
+02/01 [Storyboard](docs/storyboard-history.md). Ricerca, gruppi per tipo/usi, riordino solo in cronologia completa. Linux 33CT+3, larghezza e filtri 9+3 e 9 CT. Frecce Qt impilate sulla seconda riga accanto al filtro. QStyleOptionViewItem per tema scuro. App e runner Release Linux, 9 CT e 54×6 offscreen 100–200%, mappa OK. Mouse e altri OS da provare.
+
 01/01 [Riferimenti](docs/riferimenti-profilo.md). Nomi persi e parità bloccanti, alias per operando/copia, test in memoria. 12/12 persi, 0 sostituzioni su 648. Piastra R9 perde il bordo consumato da R6. 36/37 OK, ±3% 10→14, CSV 35→49 e 5→14. 340CT + GL OK.
 
 01/01 [Verifica indipendente](docs/verifica-indipendente-01.md). Base e799702, 7/7 NURBS, 219 31/62/66, 37 nominali OK, 9/180 a ±3%. CSV 47→35 su 138 e 8→5 su 51. ASan Quantize 26/26, NURBS 7/7. Ciotola 43 senza cache, 0 dopo salvataggio su copia. Release 339 CTest + OpenGL X11 OK, CI verde. Prima dei push kernel compilare tutto ed eseguire CTest completo, PRT e varianti.
@@ -104,8 +106,6 @@ ctest --test-dir forgecad-release --output-on-failure
 
 29/12 [L](docs/sformo-verifiche.md) [269](docs/booleane-tangenti.md) [382](docs/volumi-382.md) [3285](docs/svuota-3285.md) [39](docs/raccordo-39.md) [M](docs/massa-nurbs.md) [26](docs/verifica-volumi-26.md) [Trim T e centri](docs/schizzo-tagli.md) GL/VK 30CT 26/26 715/715 T480 Qt210 PRT23= [Anelli](docs/consolidamento-kernel.md#svuota-su-anelli-di-raccordi) c7c11bc. verifiche-tmp-29.tar.zst. [Nodo](docs/nodo-cilindri.md) 35±=.
 
-30/12 [Smusso](docs/smusso.md). Unificato con Raggio, 4 schede, gruppi, anteprima manuale, vertici a zero e lamine incrociate. Formato 113. Conico corretto, taglio rettilineo e distanza lungo il bordo. Release Linux, 21 sezioni, 47/87 mm³, 62+7 kernel, 38 CTest, Qt offscreen e mappa OK. Mouse e altri OS non provati. [Raggio 26/12](docs/raggio-selezione.md) Cesto e miniature, Linux 73+1 CT, GL virtuale.
-
-[Stress e tagli](docs/history/claude-prima-verifica-01-01.md). [Dividi, Loft e conchiglia](docs/history/claude-prima-prestazioni-31.md). [Frecce, CI e pacchetti](docs/history/claude-frecce-ci-2026-12-31.md). [Filettatura e aree](docs/history/claude-prima-piani-2026-12-30.md). [Verso 24/12](docs/history/claude-prima-219-2026-12-30.md). [Stabilità, Bottle2, velocità, collettore, assiemi e rendering 13–24/12](docs/history/claude-prima-divisione-2026-12-25.md).
+[Smusso e Raggio](docs/history/claude-prima-storyboard-01-01.md). [Stress e tagli](docs/history/claude-prima-verifica-01-01.md). [Dividi, Loft e conchiglia](docs/history/claude-prima-prestazioni-31.md). [Frecce, CI e pacchetti](docs/history/claude-frecce-ci-2026-12-31.md). [Filettatura e aree](docs/history/claude-prima-piani-2026-12-30.md). [Verso 24/12](docs/history/claude-prima-219-2026-12-30.md). [Stabilità, Bottle2, velocità, collettore, assiemi e rendering 13–24/12](docs/history/claude-prima-divisione-2026-12-25.md).
 [Anteprime e verifiche fino al 12/12](docs/history/claude-anteprime-2026-12-22.md).
 [Verifiche di novembre](docs/history/claude-verifiche-novembre-2026.md).

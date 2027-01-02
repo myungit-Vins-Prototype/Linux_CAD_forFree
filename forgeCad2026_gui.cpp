@@ -464,13 +464,12 @@ void PdfWindow::initializeSceneAndTree(WindowSetup &setup) {
     modelTree_ = modelTree;
     modelTree->setItemDelegate(new TreeBadgeDelegate(modelTree));
     modelTree->setMoveFeatureCallback([viewport](int feature, int target) { return viewport->moveStoryboardStep(feature, target); });
-    modelTree->setHeaderLabel(QStringLiteral("Oggetti scena"));
     modelTree->setMinimumWidth(220);
     modelTree->setContextMenuPolicy(Qt::CustomContextMenu);
     modelTree->setHistoryPositionCallback([viewport](int position) { viewport->setStoryboardPosition(position); });
     modelTree->setCursorMode(static_cast<StoryboardTree::CursorMode>(qBound(0,
         QSettings().value(QStringLiteral("view/storyboardCursorMode"), 0).toInt(), 2)));
-    modelDock->setWidget(modelTree);
+    modelDock->setWidget(modelTree->createPanel([this] { rebuildModelTree(); }));
     ForgeCad::installStoryboardSelection(this, viewport, modelTree);
     addDockWidget(Qt::LeftDockWidgetArea, modelDock);
     rebuildModelTree();
@@ -721,7 +720,7 @@ void PdfWindow::initializeSceneAndTree(WindowSetup &setup) {
         const int type = item->data(0, Qt::UserRole).toInt();
         const int index = item->data(0, Qt::UserRole + 1).toInt();
         // Piu' voci scelte (Ctrl/Maiusc+clic): schizzi e feature insieme nella vista.
-        const QList<QTreeWidgetItem *> chosen = modelTree->selectedItems();
+        const QList<QTreeWidgetItem *> chosen = modelTree->selectedObjects();
         if (chosen.size() > 1 || (QGuiApplication::keyboardModifiers() & (Qt::ControlModifier | Qt::ShiftModifier))) {
             QVector<SceneSelection> objects;
             for (QTreeWidgetItem *selected : chosen) {
@@ -746,7 +745,7 @@ void PdfWindow::initializeSceneAndTree(WindowSetup &setup) {
     auto *renameShortcut = new QShortcut(QKeySequence(Qt::Key_F2), modelTree);
     renameShortcut->setContext(Qt::WidgetWithChildrenShortcut);
     connect(renameShortcut, &QShortcut::activated, this, [this, modelTree] {
-        if (QTreeWidgetItem *item = modelTree->currentItem()) renameTreeItem(item);
+        if (QTreeWidgetItem *item = modelTree->currentItem(); item && !item->isHidden() && modelTree->hasFocus()) renameTreeItem(item);
     });
     connect(modelTree, &QTreeWidget::customContextMenuRequested, this,
             [this, modelTree, viewport, createSketchOnPlane, editBody](const QPoint &position) {
@@ -758,7 +757,7 @@ void PdfWindow::initializeSceneAndTree(WindowSetup &setup) {
         CadMenu menu(this);
         const QPoint globalPosition = modelTree->viewport()->mapToGlobal(position);
         // Piu' voci scelte: le operazioni comuni a tutte.
-        const QList<QTreeWidgetItem *> chosenItems = modelTree->selectedItems();
+        const QList<QTreeWidgetItem *> chosenItems = modelTree->selectedObjects();
         if (chosenItems.size() > 1 && item->isSelected()) {
             QVector<SceneSelection> objects;
             QVector<int> features;
@@ -854,7 +853,7 @@ void PdfWindow::initializeSceneAndTree(WindowSetup &setup) {
             if (suppress) suppress->setIcon(ForgeCad::commandIcon(QStringLiteral("visibility")));
             const bool datum = type == kTreeExtrusion && index >= 0 && index < viewport->extrusions().size()
                             && viewport->extrusions().at(index).feature == BodyFeature::DatumPlane;
-            const bool movableStep = storyboardFeature || type == kTreeSketch || datum;
+            const bool movableStep = modelTree->canReorder() && (storyboardFeature || type == kTreeSketch || datum);
             QAction *changePlane = type == kTreeSketch ? menu.addAction(QStringLiteral("Cambia piano di riferimento...")) : nullptr;
             if (changePlane) changePlane->setIcon(ForgeCad::commandIcon(QStringLiteral("datumPlane")));
             QAction *moveEarlier = movableStep ? menu.addAction(QStringLiteral("Sposta prima nella storia")) : nullptr;
@@ -884,7 +883,7 @@ void PdfWindow::initializeSceneAndTree(WindowSetup &setup) {
                 const QString error = viewport->setFeatureSuppressed(index, value);
                 if (!error.isEmpty()) QMessageBox::warning(this, QStringLiteral("Storyboard"), error);
             }
-            else if (chosen && (chosen == moveEarlier || chosen == moveLater)) {
+            else if (chosen && modelTree->canReorder() && (chosen == moveEarlier || chosen == moveLater)) {
                 const int from = viewport->storyboardIndex(type == kTreeSketch, index);
                 const QString error = viewport->moveStoryboardStep(from, from + (chosen == moveEarlier ? -1 : 1));
                 if (!error.isEmpty()) QMessageBox::information(this, QStringLiteral("Riordina storyboard"), error);
@@ -5171,7 +5170,8 @@ void PdfWindow::rebuildModelTree() {
     // l'albero verso la selezione: conserva la posizione prima di cancellarle.
     const int verticalPosition=modelTree_->verticalScrollBar()->value();
     const int horizontalPosition=modelTree_->horizontalScrollBar()->value();
-    const int previousHistoryPosition=static_cast<StoryboardTree *>(modelTree_)->historyPosition();
+    auto *tree = static_cast<StoryboardTree *>(modelTree_);
+    const int previousHistoryPosition = tree->historyPosition();
     rebuildingTree_ = true;
     const auto addObject = [this](const QString &name, int type, int index, int checkState, QTreeWidgetItem *parent = nullptr) {
         auto *item = parent ? new QTreeWidgetItem(parent, {name}) : new QTreeWidgetItem(modelTree_, {name});
@@ -5192,11 +5192,11 @@ void PdfWindow::rebuildModelTree() {
     const int fixedItems = 1 + planeNames().size();
     const SceneSelection selection = viewport_->selection();
     // Stato aperto/chiuso delle voci, ripreso dopo la ricostruzione (chiave in UserRole + 2).
-    const bool cursorSelected = StoryboardTree::isHistoryCursor(modelTree_->currentItem());
+    const bool cursorSelected = tree->canReorder() && StoryboardTree::isHistoryCursor(modelTree_->currentItem());
     QHash<QString, bool> expanded;
     const std::function<void(QTreeWidgetItem *)> remember = [&](QTreeWidgetItem *item) {
         const QString key = item->data(0, Qt::UserRole + 2).toString();
-        if (!key.isEmpty()) expanded.insert(key, item->isExpanded());
+        if (!key.isEmpty()) expanded.insert(key, StoryboardTree::expansionBeforeSearch(item));
         for (int child = 0; child < item->childCount(); ++child) remember(item->child(child));
     };
     for (int top = fixedItems; top < modelTree_->topLevelItemCount(); ++top) remember(modelTree_->topLevelItem(top));
@@ -5219,7 +5219,7 @@ void PdfWindow::rebuildModelTree() {
                                           sketch.visible, parent);
         sketchItems.insert(index, item);
         item->setFlags(item->flags() | Qt::ItemIsDragEnabled | Qt::ItemIsDropEnabled);
-        item->setToolTip(0, sketch.supportError.isEmpty() ? QStringLiteral("Passo autonomo: modifica il piano o sposta lo schizzo nella storia.") : sketch.supportError);
+        item->setToolTip(0, sketch.supportError.isEmpty() ? QStringLiteral("Schizzo autonomo. Doppio clic per modificarlo.") : sketch.supportError);
         if (!sketch.referenceError.isEmpty()) {
             item->setText(0,item->text(0)+QStringLiteral(" ⚠ Riferimenti rotti"));
             item->setToolTip(0,sketch.referenceError+(sketch.supportError.isEmpty()?QString():QLatin1Char('\n')+sketch.supportError));
@@ -5787,6 +5787,7 @@ void PdfWindow::rebuildModelTree() {
         font.setItalic(true);
         item->setFont(0, font);
     }
+    tree->presentHistory(historyRoot, story, sketches, extrusions, expanded);
     // Solidi e superfici separati dei corpi visibili (barra di stato).
     if (auto *counts = statusBar()->findChild<QLabel *>(QStringLiteral("sceneCounts"))) {
         int solids = 0, sheets = 0, visible = 0;

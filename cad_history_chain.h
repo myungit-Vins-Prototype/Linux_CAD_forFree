@@ -12,6 +12,12 @@ namespace ForgeCad {
 QVector<int> reconnectMergedHistory(QVector<ExtrusionObject> &features,
                                    const QSet<quint64> &bodyIds = {});
 
+// Per ogni posizione della storia, posizioni degli utilizzatori diretti nella
+// definizione (anche soppressi). Le copie confluiscono nell'evento di origine.
+QVector<QVector<int>> storyUses(const QVector<SketchObject> &sketches,
+                                const QVector<ExtrusionObject> &features,
+                                const QVector<StoryStep> &story);
+
 struct HistoryDependents {
     QVector<bool> features;
     QSet<int> sketches;

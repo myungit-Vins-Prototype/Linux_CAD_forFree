@@ -17,6 +17,9 @@ class QTextBrowser;
 
 namespace ForgeCad {
 
+// Nome del tipo condiviso fra grafo diagnostico e storyboard.
+QString featureType(const ExtrusionObject &feature);
+
 // Vista diagnostica, sola lettura, del grafo parametrico. kind della callback:
 // 0 schizzo, 1 feature.
 class HistoryGraphDialog final : public QDialog {

@@ -5,6 +5,55 @@ stati successivi. `ExtrusionObject` resta l'unita' di calcolo e conserva il
 B-rep intermedio, ma possiede un `featureId` persistente e un `modelBodyId`.
 `ModelBody` contiene nome, visibilita' e feature finale (`tipFeatureId`).
 
+## Ricerca e raggruppamenti
+
+La ricerca e il selettore di vista occupano insieme tutta la larghezza di
+**Albero modello**. Ridimensionando il pannello si allarga il campo di ricerca.
+La maniglia laterale e la barra di scorrimento restano sotto i due campi.
+
+Sulla seconda riga, a destra del filtro, due pulsanti in colonna riprendono
+le frecce dell’albero.
+La freccia verso il basso **▾** espande tutti i gruppi con un clic. Quella
+verso destra **▸** li comprime. I dettagli delle singole feature mantengono
+il proprio stato.
+
+Da **Tutti i tipi** puoi scegliere una sola famiglia in qualsiasi vista.
+**Schizzi** comprende gli schizzi 2D e 3D, **Estrusioni** comprende anche
+le estrusioni di superficie e **Booleane** riunisce unione, intersezione e
+differenza. L'elenco include anche gli altri tipi presenti nel documento.
+Il filtro riconosce le operazioni anche se hanno un nome personalizzato.
+
+Scrivi in **Cerca…** per restringere ancora i risultati per nome o tipo.
+La ricerca ignora maiuscole e minuscole. I gruppi con risultati si aprono
+e il numero accanto al gruppo indica quante voci sono visibili. Se corrisponde
+il nome del gruppo, restano visibili tutte le sue voci del tipo scelto.
+La × cancella il testo. Seleziona **Tutti i tipi** per togliere il filtro
+di tipologia.
+
+- **Cronologia** mostra la sequenza di calcolo. Per spostare un passo con
+  il mouse o dal menu, oppure per usare la barra di inserimento, torna qui
+  con **Tutti i tipi** e il campo di ricerca vuoto.
+- **Per tipo** raccoglie le operazioni in gruppi alfabetici e mantiene
+  l'ordine di calcolo dentro ciascun gruppo. Ad esempio, smussi e raccordi
+  hanno gruppi distinti.
+- **Dove usato** mostra il numero del passo e il nome dell'utilizzatore.
+  Sotto ogni intestazione trovi gli schizzi, i piani e le lavorazioni
+  usati direttamente da quel passo. Per esempio, se due estrusioni usano
+  lo stesso profilo, lo schizzo compare sotto entrambe. Selezionare entrambe
+  le occorrenze conta una volta sola. **Senza utilizzi diretti** comprende
+  anche gli ultimi risultati dei corpi.
+
+Il raggruppamento considera i riferimenti della definizione, comprese le
+operazioni soppresse. Le copie di una ripetizione fanno capo allo stesso
+passo. I candidati ipotetici del limite automatico *Fino al prossimo*
+rimangono riservati all'invalidazione delle cache. Per seguire le dipendenze
+indirette è disponibile il grafo diagnostico.
+
+Il filtro e la vista appartengono alla finestra. Cambiarli conserva la
+posizione di calcolo, la visibilità nella scena e la cronologia Undo.
+Nei gruppi puoi selezionare e modificare i parametri delle voci. Il
+trascinamento, i due comandi di riordino e la barra sono disattivati.
+
 ## Regole della cronologia
 
 - Soltanto il tip non soppresso di ogni corpo viene disegnato. I B-rep degli

@@ -8,6 +8,11 @@
 #include <QStyledItemDelegate>
 #include <functional>
 
+struct ExtrusionObject;
+struct SketchObject;
+struct StoryStep;
+class QComboBox;
+
 // Tipi delle voci dell'albero modello (Qt::UserRole); Qt::UserRole + 1 e' l'indice.
 enum TreeItemType { kTreeInfo = -1, kTreeOrigin = 0, kTreePlane = 1, kTreeSketch = 3, kTreeExtrusion = 4, kTreeBody = 5 };
 
@@ -43,6 +48,15 @@ protected:
 class StoryboardTree final : public QTreeWidget {
 public:
     explicit StoryboardTree(QWidget *parent = nullptr);
+    enum class Grouping { Chronology, Type, WhereUsed };
+    QWidget *createPanel(std::function<void()> rebuild);
+    void presentHistory(QTreeWidgetItem *root, const QVector<StoryStep> &story,
+                        const QVector<SketchObject> &sketches, const QVector<ExtrusionObject> &features,
+                        const QHash<QString, bool> &expanded);
+    bool canReorder() const;
+    void setPanelPicking(bool active);
+    static bool expansionBeforeSearch(QTreeWidgetItem *item);
+    QList<QTreeWidgetItem *> selectedObjects() const;
     void setSourcePickCallback(std::function<void(int, bool)> callback);
     void setMoveFeatureCallback(std::function<QString(int, int)> callback);
     void setHistoryPositionCallback(std::function<void(int)> callback);
@@ -76,6 +90,15 @@ protected:
     void paintEvent(QPaintEvent *event) override;
 
 private:
+    Grouping grouping_ = Grouping::Chronology;
+    QString query_;
+    QComboBox *typeSelector_ = nullptr;
+    QString typeFilter_;
+    void setGroupsExpanded(bool expand);
+    bool panelPicking_ = false;
+    bool noMatches_ = false;
+    void updateInteraction();
+    void filterHistory();
     std::function<void(int, bool)> sourcePicked_;
     void chooseSource(QTreeWidgetItem *item);
     QTreeWidgetItem *historyRootItem() const;
@@ -85,7 +108,7 @@ private:
 
     void clearInsertionLine();
 
-    static bool isMovableFeature(QTreeWidgetItem *item);
+    bool isMovableFeature(QTreeWidgetItem *item) const;
 
     QTreeWidgetItem *targetFeature(const QPoint &position) const;
 

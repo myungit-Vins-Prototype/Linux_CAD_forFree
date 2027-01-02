@@ -19,7 +19,7 @@ class StoryboardSelection final : public QObject {
     QPointer<QDockWidget> dock_;
     QTimer timer_;
     QString context_;
-    bool active_=false, drag_=false, drops_=false, railEnabled_=false;
+    bool active_=false, railEnabled_=false;
     QAbstractItemView::EditTriggers editTriggers_;
 
     bool guarded() const {
@@ -68,8 +68,8 @@ class StoryboardSelection final : public QObject {
         const bool next=guarded();
         const QString context=next?viewport_->storyboardPickContext():QString();
         if(next && !active_) {
-            drag_=tree_->dragEnabled();drops_=tree_->acceptDrops();editTriggers_=tree_->editTriggers();railEnabled_=tree_->historyRail()->isEnabled();
-            tree_->setDragEnabled(false);tree_->setAcceptDrops(false);tree_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+            editTriggers_=tree_->editTriggers();railEnabled_=tree_->historyRail()->isEnabled();
+            tree_->setPanelPicking(true);tree_->setEditTriggers(QAbstractItemView::NoEditTriggers);
             tree_->historyRail()->setEnabled(false);
         }
         if(active_ && (!next || context_!=context))removeGenerated();
@@ -79,7 +79,7 @@ class StoryboardSelection final : public QObject {
                 (*it)->setChildIndicatorPolicy(static_cast<QTreeWidgetItem::ChildIndicatorPolicy>((*it)->data(0,indicatorRole).toInt()));
                 (*it)->setData(0,indicatorRole,QVariant());
             }
-            tree_->setDragEnabled(drag_);tree_->setAcceptDrops(drops_);tree_->setEditTriggers(editTriggers_);
+            tree_->setPanelPicking(false);tree_->setEditTriggers(editTriggers_);
             tree_->historyRail()->setEnabled(railEnabled_ && !tree_->property("storyboardSourcePicking").toBool());
         }
         active_=next;context_=context;
@@ -182,7 +182,8 @@ class StoryboardSelection final : public QObject {
     }
 public:
     StoryboardSelection(QMainWindow *window,CadViewport *viewport,StoryboardTree *tree):QObject(window),window_(window),viewport_(viewport),tree_(tree),timer_(this) {
-        dock_=qobject_cast<QDockWidget *>(tree->parentWidget());
+        for (auto *parent = tree->parentWidget(); parent && !dock_; parent = parent->parentWidget())
+            dock_ = qobject_cast<QDockWidget *>(parent);
         if(dock_)dock_->setProperty("storyboardPanelSelection",true);
         qApp->installEventFilter(this);
         connect(tree,&QTreeWidget::itemExpanded,this,[this](QTreeWidgetItem *item){populate(item);});

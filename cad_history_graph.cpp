@@ -215,6 +215,8 @@ QString legendItem(const QColor &color, const QString &text) {
         .arg(color.name(), text.toHtmlEscaped());
 }
 
+} // namespace
+
 QString featureType(const ExtrusionObject &feature) {
     if (feature.operation >= 0)
         return QStringList{QStringLiteral("Unione"), QStringLiteral("Intersezione"), QStringLiteral("Differenza")}.value(feature.operation,
@@ -253,6 +255,8 @@ QString featureType(const ExtrusionObject &feature) {
     }
     return QStringLiteral("Feature");
 }
+
+namespace {
 
 QString geometryKind(int kind) {
     switch (kind) {

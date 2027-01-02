@@ -1,4 +1,179 @@
+static void storyboardViews() {
+    PdfWindow window;
+    auto *view = window.viewport_;
+    auto *tree = static_cast<StoryboardTree *>(window.modelTree_);
+    auto *panel = tree->parentWidget();
+    auto *mode = panel->findChild<QComboBox *>("storyboardGrouping");
+    auto *search = panel->findChild<QLineEdit *>("storyboardSearch");
+    auto *filter = panel->findChild<QComboBox *>("storyboardTypeFilter");
+    auto *expand = panel->findChild<QToolButton *>("storyboardExpandAll");
+    auto *collapse = panel->findChild<QToolButton *>("storyboardCollapseAll");
+    require(filter && expand && collapse && filter->currentText() == "Tutti i tipi", "comandi dei gruppi e filtro");
+    require(mode && search && mode->count() == 3 && mode->currentIndex() == 0, "viste della storyboard");
+    view->tessellationQuality_ = 0;
+    GeometryRef xy; xy.kind = 1; xy.index = 0;
+    ExtrusionObject plane; plane.feature = BodyFeature::DatumPlane; plane.name = "Appoggio";
+    plane.datum.refs = {xy}; plane.datum.distance = 2; plane.datum.size = 10;
+    require(view->createBody(plane).isEmpty(), "piano di appoggio");
+    const int profile = view->createDatumSketch(0, "Profilo comune");
+    require(profile >= 0, "profilo sul piano");
+    view->sketches_[profile].segments = {{{0,0},{1,0}},{{1,0},{1,1}},{{1,1},{0,1}},{{0,1},{0,0}}};
+    view->endSketchMode();
+    ExtrusionObject pad; pad.sketchIndex = profile; pad.distance = 2; pad.solid = true;
+    require(view->createExtrusion(pad, "Mozzo").isEmpty(), "prima estrusione");
+    pad.distance = 5;
+    require(view->createExtrusion(pad, "Albero").isEmpty(), "seconda estrusione");
+    window.resize(1150, 800);
+    window.show();
+    tree->setCursorMode(StoryboardTree::CursorMode::Right);
+    const auto settle = [&] {
+        for (int i = 0; i < 4; ++i) QApplication::processEvents();
+        tree->doItemsLayout();
+    };
+    const auto checkWidth = [&] {
+        settle();
+        require(expand->text().isEmpty() && collapse->text().isEmpty()
+                && expand->x() == collapse->x() && expand->geometry().bottom() < collapse->y()
+                && expand->geometry().right() == panel->width() - 5 && collapse->geometry().right() == panel->width() - 5,
+                "frecce di apertura e chiusura in colonna sul lato destro");
+        require(filter->x() == 4 && filter->geometry().right() + 5 == collapse->x()
+                && expand->y() == filter->y() && collapse->geometry().bottom() == filter->geometry().bottom()
+                && expand->height() > 0 && collapse->height() > 0
+                && search->x() == 4 && mode->geometry().right() == panel->width() - 5
+                && mode->x() - search->geometry().right() == 5,
+                "campi e frecce coprono la larghezza del pannello");
+    };
+    for (auto cursor : {StoryboardTree::CursorMode::Horizontal, StoryboardTree::CursorMode::Left,
+                        StoryboardTree::CursorMode::Right}) {
+        tree->setCursorMode(cursor);
+        tree->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
+        checkWidth();
+        tree->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+        checkWidth();
+    }
+    const auto rows = [&](int type, int index) {
+        QList<QTreeWidgetItem *> result;
+        for (QTreeWidgetItemIterator it(tree); *it; ++it)
+            if ((*it)->data(0, Qt::UserRole).toInt() == type && (*it)->data(0, Qt::UserRole+1).toInt() == index
+                && !(*it)->isHidden()) result.append(*it);
+        return result;
+    };
+    const auto one = [&](int type, int index) {
+        const auto items = rows(type, index);
+        require(items.size() == 1, "una riga per la posizione richiesta");
+        return items.first();
+    };
+    const auto position = view->storyboardPosition();
+    const auto visible = view->sketches_.at(profile).visible;
+    require(tree->canReorder() && tree->historyRail()->isVisible() && search->isVisible() && mode->isVisible(),
+            "intestazione e cursore visibili nella cronologia");
+    filter->setCurrentText("Schizzi");
+    require(one(kTreeSketch, profile) && rows(kTreeExtrusion, 1).isEmpty() && rows(kTreePlane, 0).isEmpty()
+            && !tree->dragEnabled() && !tree->canReorder() && !tree->historyRail()->isVisible(), "solo schizzi in cronologia");
+    filter->setCurrentText("Estrusioni");
+    require(one(kTreeExtrusion, 1) && one(kTreeExtrusion, 2) && rows(kTreeSketch, profile).isEmpty(), "estrusioni rinominate");
+    search->setText("Mozzo");
+    require(one(kTreeExtrusion, 1) && rows(kTreeExtrusion, 2).isEmpty(), "testo e tipo in intersezione");
+    search->clear();
+    filter->setCurrentIndex(0);
+    require(tree->canReorder() && tree->dragEnabled(), "riordino disponibile dopo azzeramento");
+    QTest::mouseClick(search, Qt::LeftButton);
+    QTest::keyClicks(search, "eSTRUsione");
+    require(rows(kTreeSketch, profile).isEmpty() && one(kTreeExtrusion, 1) && one(kTreeExtrusion, 2)
+            && !tree->canReorder() && !tree->historyRail()->isVisible(), "ricerca per tipo senza distinzione di maiuscole");
+    mode->setCurrentIndex(1);
+    settle();
+    auto *type = one(kTreeExtrusion, 1)->parent();
+    require(type == one(kTreeExtrusion, 2)->parent() && type->text(0) == "Estrusione"
+            && type->data(0, kTreeBadgeRole).toInt() == 2 && rows(kTreeSketch, profile).isEmpty(), "gruppo per tipo e filtro mantenuto");
+    search->setText("  MOzzo  ");
+    require(type->data(0, kTreeBadgeRole).toInt() == 1 && rows(kTreeExtrusion, 2).isEmpty(), "conteggio filtrato");
+    search->setText("inesistente");
+    for (int i = 0; i < tree->topLevelItemCount(); ++i) require(tree->topLevelItem(i)->isHidden(), "nessun risultato");
+    search->clear();
+    const auto checkLocked = [&] {
+        checkWidth();
+        require(!tree->canReorder() && !tree->dragEnabled() && !tree->acceptDrops() && !tree->historyRail()->isVisible(),
+                "riordino e cursore disattivati nei gruppi");
+        for (QTreeWidgetItemIterator it(tree); *it; ++it) {
+            require(!StoryboardTree::isHistoryCursor(*it), "nessuna barra nei gruppi");
+            if ((*it)->data(0, Qt::UserRole+4).isValid())
+                require(!((*it)->flags() & (Qt::ItemIsDragEnabled | Qt::ItemIsDropEnabled)), "passi bloccati");
+        }
+        auto *item = one(kTreeExtrusion, 1);
+        tree->scrollToItem(item);
+        bool edit = false, move = false;
+        QTimer::singleShot(0, &window, [&] {
+            auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+            if (!menu) return;
+            for (auto *action : menu->actions()) {
+                edit |= action->text().startsWith("Modifica parametri");
+                move |= action->text().startsWith("Sposta ");
+            }
+            menu->close();
+        });
+        tree->customContextMenuRequested(tree->visualItemRect(item).center());
+        require(edit && !move, "parametri disponibili, spostamento assente dal menu");
+    };
+    checkLocked();
+    auto *history = type->parent();
+    auto *datum = one(kTreeExtrusion, 0);
+    auto *other = datum->parent();
+    datum->setExpanded(false);
+    QTest::mouseClick(collapse, Qt::LeftButton);
+    require(!history->isExpanded() && !type->isExpanded() && !other->isExpanded(), "chiude tutti i gruppi");
+    QTest::mouseClick(expand, Qt::LeftButton);
+    require(history->isExpanded() && type->isExpanded() && other->isExpanded() && !datum->isExpanded(),
+            "apre tutti i gruppi senza aprire i dettagli");
+    filter->setCurrentText("Piano datum");
+    require(!other->isHidden() && type->isHidden() && one(kTreeExtrusion, 0), "tipo presente nel documento");
+    filter->setCurrentIndex(0);
+    mode->setCurrentIndex(2);
+    checkLocked();
+    const auto shared = rows(kTreeSketch, profile);
+    require(shared.size() == 2 && shared[0]->parent()->text(0).endsWith("Mozzo")
+            && shared[1]->parent()->text(0).endsWith("Albero"), "profilo sotto entrambi gli utilizzatori");
+    require(one(kTreeExtrusion, 0)->parent()->text(0).endsWith("Profilo comune")
+            && one(kTreeExtrusion, 1)->parent()->text(0) == "Senza utilizzi diretti", "appoggio diretto e risultati finali");
+    tree->clearSelection();
+    for (auto *item : shared) item->setSelected(true);
+    require(tree->selectedObjects().size() == 1, "selezione di più occorrenze senza duplicati");
+    filter->setCurrentText("Schizzi");
+    require(rows(kTreeSketch, profile).size() == 2 && rows(kTreeExtrusion, 0).isEmpty(), "filtro sulle occorrenze");
+    search->setText("albero");
+    window.rebuildModelTree();
+    require(one(kTreeSketch, profile)->parent()->text(0).endsWith("Albero"), "ricerca per utilizzatore dopo ricostruzione");
+    require(filter->currentText() == "Schizzi" && rows(kTreeExtrusion, 2).isEmpty(), "tipo mantenuto dopo ricostruzione");
+    filter->setCurrentIndex(0);
+    tree->setPanelPicking(true);
+    search->clear();
+    tree->setPanelPicking(false);
+    require(!tree->dragEnabled() && !tree->acceptDrops(), "la chiusura del picker rispetta la vista");
+    const QString dir = qEnvironmentVariable("FORGECAD_STORYBOARD_QA_DIR");
+    if (!dir.isEmpty()) require(panel->grab().save(dir + "/usi.png"), "cattura dove usato");
+    mode->setCurrentIndex(0);
+    checkWidth();
+    if (!dir.isEmpty()) require(panel->grab().save(dir + "/cronologia.png"), "cattura cronologia");
+    require(tree->dragEnabled() && tree->acceptDrops() && tree->historyRail()->isVisible()
+            && one(kTreeSketch, profile)->flags().testFlag(Qt::ItemIsDragEnabled), "cronologia ripristinata");
+    require(view->storyboardPosition() == position && view->sketches_.at(profile).visible == visible
+            && view->extrusions_.at(1).name == "Mozzo" && view->extrusions_.at(2).name == "Albero", "modello invariato");
+    view->undo();
+    require(view->extrusions_.size() == 2, "le viste non aggiungono passi Undo");
+    view->redo();
+    require(view->createBoolean(::BooleanOperation::Difference, 2, {1}, QStringLiteral("Scarico")).isEmpty(),
+            "booleana con nome personalizzato");
+    settle();
+    filter->setCurrentText("Booleane");
+    require(one(kTreeExtrusion, 3) && rows(kTreeExtrusion, 1).isEmpty() && rows(kTreeSketch, profile).isEmpty(),
+            "solo operazioni booleane");
+    mode->setCurrentIndex(1);
+    require(one(kTreeExtrusion, 3)->parent()->text(0) == "Differenza" && rows(kTreeExtrusion, 2).isEmpty(),
+            "filtro famiglia e gruppo specifico");
+}
+
 static void storyboardPanelSelection() {
+    storyboardViews();
     using namespace ForgeCad;
     using namespace ForgeCad::Kernel;
     QMainWindow window;

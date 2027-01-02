@@ -581,7 +581,7 @@ bool patternDialog(QMainWindow *window, CadViewport *viewport, const QString &ti
         return apply(current());
     };
     QDockWidget *dock = window->findChild<QDockWidget *>(QStringLiteral("modelDock"));
-    auto *tree = dock ? dynamic_cast<StoryboardTree *>(dock->widget()) : nullptr;
+    auto *tree = dock ? dynamic_cast<StoryboardTree *>(dock->findChild<QTreeWidget *>()) : nullptr;
     const bool dockWasEnabled = dock && dock->isEnabled();
     const bool accepted = runFunctionPanel(window, viewport, dialog, form, buttons, commit, [&] {
         scope = std::make_unique<PreviewScope>(viewport, dialog, form, replaced);

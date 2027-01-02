@@ -1,4 +1,6 @@
 #include "forgeCad2026_storyboard.h"
+#include "cad_history_chain.h"
+#include "cad_history_graph.h"
 #include <QtWidgets>
 #include <QMouseEvent>
 #include <QDragEnterEvent>
@@ -220,6 +222,294 @@ bool storyObject(QTreeWidgetItem *item) {
 }
 }
 
+namespace {
+constexpr int typeNameRole = Qt::UserRole + 5;
+constexpr int beforeSearchRole = Qt::UserRole + 6;
+constexpr int categoryRole = Qt::UserRole + 7;
+
+// Stesso indicatore dei rami dell'albero, anche dopo un cambio di tema.
+class StoryboardGroupButton final : public QToolButton {
+public:
+    StoryboardGroupButton(StoryboardTree *tree, bool expand, QWidget *parent)
+        : QToolButton(parent), tree_(tree), expand_(expand) {}
+
+protected:
+    void paintEvent(QPaintEvent *event) override {
+        QToolButton::paintEvent(event);
+        QStyleOptionViewItem branch;
+        branch.initFrom(tree_);
+        branch.state |= QStyle::State_Children;
+        branch.state.setFlag(QStyle::State_Open, expand_);
+        const int side = qMin(tree_->indentation(), qMin(width(), height()));
+        branch.rect = QStyle::alignedRect(layoutDirection(), Qt::AlignCenter, QSize(side, side), rect());
+        QPainter painter(this);
+        tree_->style()->drawPrimitive(QStyle::PE_IndicatorBranch, &branch, &painter, tree_);
+    }
+
+private:
+    StoryboardTree *tree_;
+    bool expand_;
+};
+
+// Il tipo dettagliato resta usato dalla ricerca e dal raggruppamento.
+// Il filtro riunisce le varianti della stessa famiglia.
+QString filterCategory(const ExtrusionObject &feature, const QString &type) {
+    if (feature.operation >= 0) return QStringLiteral("Booleane");
+    if (feature.feature == BodyFeature::Extrusion) return QStringLiteral("Estrusioni");
+    if (feature.feature == BodyFeature::SpatialSketch) return QStringLiteral("Schizzi");
+    return type;
+}
+}
+
+// I campi appartengono al pannello. Solo le righe dell'albero riservano
+// spazio al cursore laterale e alla barra di scorrimento verticale.
+QWidget *StoryboardTree::createPanel(std::function<void()> rebuild) {
+    auto *panel = new QWidget(parentWidget());
+    auto *layout = new QVBoxLayout(panel);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
+    auto *bar = new QGridLayout;
+    bar->setContentsMargins(4, 4, 4, 4);
+    bar->setSpacing(4);
+    bar->setColumnStretch(0, 1);
+    auto *search = new QLineEdit(panel);
+    search->setObjectName(QStringLiteral("storyboardSearch"));
+    search->setPlaceholderText(QStringLiteral("Cerca…"));
+    search->setAccessibleName(QStringLiteral("Cerca nella storyboard"));
+    search->setToolTip(QStringLiteral("Cerca per nome o tipo. Cancella la ricerca per riordinare in Cronologia."));
+    search->setClearButtonEnabled(true);
+    auto *mode = new QComboBox(panel);
+    mode->setObjectName(QStringLiteral("storyboardGrouping"));
+    mode->setAccessibleName(QStringLiteral("Vista storyboard"));
+    mode->addItems({QStringLiteral("Cronologia"), QStringLiteral("Per tipo"), QStringLiteral("Dove usato")});
+    mode->setToolTip(QStringLiteral("Per riordinare o spostare il cursore, scegli Cronologia senza filtri."));
+    bar->addWidget(search, 0, 0);
+    bar->addWidget(mode, 0, 1);
+
+    typeSelector_ = new QComboBox(panel);
+    typeSelector_->setObjectName(QStringLiteral("storyboardTypeFilter"));
+    typeSelector_->setAccessibleName(QStringLiteral("Filtra per tipologia"));
+    typeSelector_->setToolTip(QStringLiteral("Mostra solo le voci del tipo scelto. Il filtro si combina con la ricerca."));
+    typeSelector_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    typeSelector_->setMinimumContentsLength(8);
+    typeSelector_->addItem(QStringLiteral("Tutti i tipi"));
+    auto *filters = new QHBoxLayout;
+    filters->setSpacing(4);
+    filters->addWidget(typeSelector_, 1);
+    bar->addLayout(filters, 1, 0, 1, 2);
+    connect(typeSelector_, &QComboBox::currentIndexChanged, this, [this](int index) {
+        typeFilter_ = index > 0 ? typeSelector_->itemText(index) : QString();
+        filterHistory();
+        scrollToTop();
+    });
+    // Le due frecce si dividono la sola altezza del filtro.
+    auto *arrows = new QVBoxLayout;
+    arrows->setSpacing(1);
+    filters->addLayout(arrows);
+    for (bool expand : {true, false}) {
+        auto *button = new StoryboardGroupButton(this, expand, panel);
+        button->setObjectName(expand ? QStringLiteral("storyboardExpandAll") : QStringLiteral("storyboardCollapseAll"));
+        button->setToolTip(expand ? QStringLiteral("Espandi tutti i gruppi") : QStringLiteral("Comprimi tutti i gruppi"));
+        button->setAccessibleName(button->toolTip());
+        button->setFixedWidth(typeSelector_->sizeHint().height());
+        button->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Ignored);
+        arrows->addWidget(button, 1);
+        connect(button, &QToolButton::clicked, this, [this, expand] { setGroupsExpanded(expand); });
+    }
+    layout->addLayout(bar);
+    setHeaderHidden(true);
+    layout->addWidget(this, 1);
+    panel->setFocusProxy(this);
+    connect(search, &QLineEdit::textChanged, this, [this](const QString &text) {
+        query_ = text.trimmed();
+        filterHistory();
+        if (!query_.isEmpty()) scrollToTop();
+    });
+    connect(mode, &QComboBox::currentIndexChanged, this, [this, rebuild](int mode) {
+        grouping_ = static_cast<Grouping>(mode);
+        rebuild();
+        scrollToTop();
+    });
+    return panel;
+}
+
+void StoryboardTree::setGroupsExpanded(bool expand) {
+    // Si fermano ai gruppi della storyboard: espandere i dettagli delle
+    // feature durante un picker genererebbe anche le geometrie selezionabili.
+    const auto visit = [&](auto &&self, QTreeWidgetItem *item) -> void {
+        if (item->data(0, Qt::UserRole).toInt() != kTreeInfo || isHistoryCursor(item)) return;
+        item->setExpanded(expand);
+        for (int i = 0; i < item->childCount(); ++i) self(self, item->child(i));
+    };
+    for (int i = 0; i < topLevelItemCount(); ++i) visit(visit, topLevelItem(i));
+    updateGeometries();
+}
+
+bool StoryboardTree::canReorder() const {
+    return grouping_ == Grouping::Chronology && query_.isEmpty() && typeFilter_.isEmpty();
+}
+
+void StoryboardTree::setPanelPicking(bool active) {
+    panelPicking_ = active;
+    updateInteraction();
+}
+
+void StoryboardTree::updateInteraction() {
+    const bool movable = canReorder() && !panelPicking_ && !sourcePicked_;
+    setDragEnabled(movable);
+    setAcceptDrops(movable);
+    if (!movable) {
+        draggedItem_ = nullptr;
+        movingHistoryCursor_ = false;
+        clearInsertionLine();
+    }
+    updateGeometries();
+}
+
+bool StoryboardTree::expansionBeforeSearch(QTreeWidgetItem *item) {
+    const auto saved = item->data(0, beforeSearchRole);
+    return saved.isValid() ? saved.toBool() : item->isExpanded();
+}
+
+QList<QTreeWidgetItem *> StoryboardTree::selectedObjects() const {
+    QList<QTreeWidgetItem *> result;
+    QSet<QPair<int, int>> seen;
+    for (auto *item : selectedItems()) {
+        const auto key = qMakePair(item->data(0, Qt::UserRole).toInt(), item->data(0, Qt::UserRole + 1).toInt());
+        if (key.first == kTreeInfo || seen.contains(key)) continue;
+        seen.insert(key);
+        result.append(item);
+    }
+    return result;
+}
+
+void StoryboardTree::presentHistory(QTreeWidgetItem *root, const QVector<StoryStep> &story,
+                                    const QVector<SketchObject> &sketches, const QVector<ExtrusionObject> &features,
+                                    const QHash<QString, bool> &expanded) {
+    const bool grouped = grouping_ != Grouping::Chronology;
+    const bool byUse = grouping_ == Grouping::WhereUsed;
+    setIndentation(grouped ? 14 : 20);
+    const auto uses = byUse ? ForgeCad::storyUses(sketches, features, story) : QVector<QVector<int>>{};
+    auto *selected = currentItem();
+    const auto rows = grouped ? root->takeChildren() : QList<QTreeWidgetItem *>();
+    QSet<QString> categories{QStringLiteral("Schizzi"), QStringLiteral("Estrusioni"), QStringLiteral("Booleane")};
+    if (!typeFilter_.isEmpty()) categories.insert(typeFilter_);
+    QMap<QString, QTreeWidgetItem *> types;
+    QMap<int, QTreeWidgetItem *> consumers;
+    const auto addGroup = [&](QTreeWidgetItem *&group, const QString &label, const QString &key) {
+        if (group) return;
+        group = new QTreeWidgetItem(QStringList{label});
+        group->setData(0, Qt::UserRole, kTreeInfo);
+        group->setData(0, Qt::UserRole + 2, key);
+        group->setFlags(Qt::ItemIsEnabled);
+        group->setToolTip(0, label);
+    };
+    const int count = grouped ? rows.size() : root->childCount();
+    for (int i = 0; i < count; ++i) {
+        auto *item = grouped ? rows.at(i) : root->child(i);
+        if (isHistoryCursor(item)) {
+            if (grouped) {
+                if (selected == item) selected = nullptr;
+                delete item;
+            }
+            continue;
+        }
+        const int p = storyItemPosition(item);
+        const auto step = story.at(p);
+        const auto type = step.sketch ? QStringLiteral("Schizzo") : ForgeCad::featureType(features.at(step.index));
+        item->setData(0, typeNameRole, type);
+        const auto category = step.sketch ? QStringLiteral("Schizzi") : filterCategory(features.at(step.index), type);
+        item->setData(0, categoryRole, category);
+        categories.insert(category);
+        if (!grouped) continue;
+        item->setToolTip(0, item->text(0) + QLatin1Char('\n') + item->toolTip(0));
+        item->setFlags(item->flags() & ~(Qt::ItemIsDragEnabled | Qt::ItemIsDropEnabled));
+        if (!byUse) {
+            auto &group = types[type];
+            addGroup(group, type, QStringLiteral("type/") + type);
+            group->addChild(item);
+            continue;
+        }
+        // Una sola voce per coppia sorgente/utilizzatore, anche se la
+        // funzione cita più bordi dello stesso oggetto.
+        const auto &targets = uses.at(p);
+        if (targets.isEmpty()) {
+            auto &group = consumers[story.size()];
+            addGroup(group, QStringLiteral("Senza utilizzi diretti"), QStringLiteral("unused"));
+            group->addChild(item);
+        }
+        for (int target : targets) {
+            const auto user = story.at(target);
+            const QString name = user.sketch ? sketches.at(user.index).name : features.at(user.index).name;
+            const auto id = user.sketch ? sketches.at(user.index).storyId : features.at(user.index).featureId;
+            auto &group = consumers[target];
+            addGroup(group, QStringLiteral("%1 · %2").arg(target + 1).arg(name),
+                     (user.sketch ? QStringLiteral("use/s") : QStringLiteral("use/f")) + QString::number(id));
+            group->addChild(item->parent() ? item->clone() : item);
+        }
+    }
+    if (grouped) {
+        root->setText(0, byUse ? QStringLiteral("Dove usato") : QStringLiteral("Feature per tipo"));
+        root->setToolTip(0, byUse ? QStringLiteral("Ogni gruppo elenca le sorgenti usate direttamente dal passo indicato.")
+                                  : QStringLiteral("Operazioni dello stesso tipo in ordine di calcolo."));
+        root->addChildren(byUse ? consumers.values() : types.values());
+        for (int i = 0; i < root->childCount(); ++i) {
+            auto *group = root->child(i);
+            group->setExpanded(expanded.value(group->data(0, Qt::UserRole + 2).toString(), true));
+            for (int j = 0; j < group->childCount(); ++j) {
+                auto *child = group->child(j);
+                if (expanded.value(child->data(0, Qt::UserRole + 2).toString())) child->setExpanded(true);
+            }
+        }
+    }
+    if (typeSelector_) {
+        const QSignalBlocker block(typeSelector_);
+        auto names = categories.values();
+        names.sort(Qt::CaseInsensitive);
+        typeSelector_->clear();
+        typeSelector_->addItem(QStringLiteral("Tutti i tipi"));
+        typeSelector_->addItems(names);
+        typeSelector_->setCurrentIndex(names.indexOf(typeFilter_) + 1);
+    }
+    filterHistory();
+    if (grouped && selected && !selected->isHidden()) setCurrentItem(selected);
+}
+
+void StoryboardTree::filterHistory() {
+    // Solo i contenitori partecipano alla ricorsione. Conserva i dettagli
+    // delle operazioni e le eventuali geometrie temporanee dei picker.
+    const QSignalBlocker block(this);
+    const bool searching = !query_.isEmpty() || !typeFilter_.isEmpty();
+    const auto filter = [&](auto &&self, QTreeWidgetItem *item, bool includeAll) -> bool {
+        const bool matches = includeAll || item->text(0).contains(query_, Qt::CaseInsensitive)
+            || item->data(0, typeNameRole).toString().contains(query_, Qt::CaseInsensitive);
+        bool show = matches && (typeFilter_.isEmpty() || item->data(0, categoryRole).toString() == typeFilter_);
+        if (isHistoryCursor(item)) show = !searching;
+        else if (item->data(0, Qt::UserRole).toInt() == kTreeInfo) {
+            int count = 0;
+            for (int i = 0; i < item->childCount(); ++i)
+                if (self(self, item->child(i), matches)) ++count;
+            show = !searching || count > 0;
+            if (item->data(0, Qt::UserRole + 2).toString() != QStringLiteral("H"))
+                item->setData(0, kTreeBadgeRole, QString::number(count));
+            if (searching && show) {
+                if (!item->data(0, beforeSearchRole).isValid()) item->setData(0, beforeSearchRole, item->isExpanded());
+                item->setExpanded(true);
+            } else if (!searching && item->data(0, beforeSearchRole).isValid()) {
+                item->setExpanded(expansionBeforeSearch(item));
+                item->setData(0, beforeSearchRole, QVariant());
+            }
+        }
+        item->setHidden(!show);
+        return show;
+    };
+    noMatches_ = searching;
+    for (int i = 0; i < topLevelItemCount(); ++i)
+        if (filter(filter, topLevelItem(i), !searching)) noMatches_ = false;
+    updateInteraction();
+    viewport()->update();
+}
+
 void StoryboardTree::setMoveFeatureCallback(std::function<QString(int, int)> callback) { moveFeature_ = std::move(callback); }
 
 void StoryboardTree::setHistoryPositionCallback(std::function<void(int)> callback) { historyPositionChanged_ = std::move(callback); }
@@ -228,10 +518,7 @@ StoryboardTree::CursorMode StoryboardTree::cursorMode() const { return cursorMod
 
 void StoryboardTree::setCursorMode(CursorMode mode) {
     cursorMode_ = mode;
-    const QMargins margins = viewportMargins();
-    setViewportMargins(mode == CursorMode::Left ? 30 : 0, margins.top(),
-                       mode == CursorMode::Right ? 30 : 0, margins.bottom());
-    updateHistoryRail();
+    updateGeometries();
     viewport()->update();
 }
 
@@ -252,8 +539,8 @@ bool StoryboardTree::isHistoryCursor(QTreeWidgetItem *item) {
 void StoryboardTree::updateGeometries() {
     QTreeWidget::updateGeometries();
     const QMargins margins = viewportMargins();
-    const int left = cursorMode_ == CursorMode::Left ? 30 : 0;
-    const int right = cursorMode_ == CursorMode::Right ? 30 : 0;
+    const int left = canReorder() && cursorMode_ == CursorMode::Left ? 30 : 0;
+    const int right = canReorder() && cursorMode_ == CursorMode::Right ? 30 : 0;
     if (margins.left() != left || margins.right() != right)
         setViewportMargins(left, margins.top(), right, margins.bottom());
     if (historyRail_) updateHistoryRail();
@@ -263,6 +550,7 @@ void StoryboardTree::setSourcePickCallback(std::function<void(int, bool)> callba
     sourcePicked_ = std::move(callback);
     setProperty("storyboardSourcePicking", bool(sourcePicked_));
     historyRail_->setEnabled(!sourcePicked_);
+    updateInteraction();
 }
 
 void StoryboardTree::chooseSource(QTreeWidgetItem *item) {
@@ -289,7 +577,7 @@ void StoryboardTree::mousePressEvent(QMouseEvent *event) {
         if (event->button() == Qt::LeftButton) chooseSource(itemAt(event->position().toPoint()));
         event->accept(); return;
     }
-    if (cursorMode_ == CursorMode::Horizontal && event->button() == Qt::LeftButton
+    if (canReorder() && cursorMode_ == CursorMode::Horizontal && event->button() == Qt::LeftButton
         && isHistoryCursor(itemAt(event->position().toPoint()))) {
         movingHistoryCursor_ = true;
         pendingHistoryPosition_ = historyPosition_;
@@ -357,7 +645,7 @@ void StoryboardTree::keyPressEvent(QKeyEvent *event) {
             QTreeWidget::keyPressEvent(event);
         event->accept(); return;
     }
-    if (isHistoryCursor(currentItem()) && historyPositionChanged_) {
+    if (canReorder() && isHistoryCursor(currentItem()) && historyPositionChanged_) {
         int position = historyPosition_;
         if (event->key() == Qt::Key_Home) position = 0;
         else if (event->key() == Qt::Key_End) position = historyCount_;
@@ -423,6 +711,12 @@ void StoryboardTree::dropEvent(QDropEvent *event) {
 void StoryboardTree::paintEvent(QPaintEvent *event) {
     updateHistoryRail();
     QTreeWidget::paintEvent(event);
+    if (noMatches_) {
+        QPainter painter(viewport());
+        painter.setPen(palette().color(QPalette::Text));
+        painter.drawText(viewport()->rect().adjusted(4, 12, -4, 0), Qt::AlignHCenter | Qt::AlignTop,
+                         QStringLiteral("Nessun risultato"));
+    }
     if (insertionLineY_ < 0) return;
     QPainter painter(viewport());
     painter.setRenderHint(QPainter::Antialiasing, false);
@@ -460,7 +754,7 @@ int StoryboardTree::historyPositionAtY(int y) const {
 
 void StoryboardTree::updateHistoryRail() {
     auto *root = historyRootItem();
-    if (cursorMode_ == CursorMode::Horizontal || !root || !root->isExpanded() || !root->childCount()) {
+    if (!canReorder() || cursorMode_ == CursorMode::Horizontal || !root || !root->isExpanded() || !root->childCount()) {
         historyRail_->hide();
         historyRailViewport_->hide();
         return;
@@ -514,8 +808,8 @@ void StoryboardTree::clearInsertionLine() {
     viewport()->update();
 }
 
-bool StoryboardTree::isMovableFeature(QTreeWidgetItem *item) {
-    return item && storyObject(item) && item->parent()
+bool StoryboardTree::isMovableFeature(QTreeWidgetItem *item) const {
+    return canReorder() && item && storyObject(item) && item->parent()
         && item->parent()->data(0, Qt::UserRole + 2).toString() == QStringLiteral("H");
 }
 
